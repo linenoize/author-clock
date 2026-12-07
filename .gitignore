@@ -7,3 +7,5 @@ __pycache__/
 .topia/
 authorclock/covers/
 *.log
+android/build/
+android/keystore.jks

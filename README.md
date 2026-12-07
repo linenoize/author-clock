@@ -87,6 +87,8 @@ thumbnails off.
 
 - **Laptop or old PC:** boots straight to the clock, full screen. See
   [docs/laptop.md](docs/laptop.md).
+- **Nook (GlowLight Plus 7.8", Nook Tablet):** an Android app built from the
+  same quotes, covers and settings. See [docs/nook.md](docs/nook.md).
 
 ## Checking and troubleshooting
 
