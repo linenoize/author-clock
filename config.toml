@@ -43,7 +43,7 @@ attribution_font_size = 21
 [weather]
 # Where the clock lives, e.g. "Portland, Maine". Shown as a small line at the
 # bottom left ("34° Light snow · H 38° L 27°"). Leave empty for no weather.
-location = ""
+location = "Hiawassee, GA 30546"
 # Or pin it exactly (these win over `location`):
 # latitude = 43.66
 # longitude = -70.26
