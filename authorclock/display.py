@@ -9,7 +9,7 @@ from __future__ import annotations
 import importlib
 import logging
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 log = logging.getLogger(__name__)
 
@@ -63,6 +63,54 @@ class EpaperDisplay:
             self.epd.Clear()
         finally:
             self.epd.sleep()
+
+
+class FramebufferDisplay:
+    """A Linux PC's own screen, drawn straight to the console framebuffer.
+
+    No desktop, X or Wayland needed: any machine whose kernel gives /dev/fb0
+    (every normal laptop graphics chip does) shows the clock full screen.
+    """
+
+    refresh = "full"  # accepted for interface parity; a screen has no refresh modes
+
+    def __init__(self, device: str = "/dev/fb0", sysfs: str = "/sys/class/graphics/fb0"):
+        self.device = device
+
+        def read(name: str) -> str:
+            with open(f"{sysfs}/{name}") as handle:
+                return handle.read().strip()
+
+        width, height = (int(part) for part in read("virtual_size").split(","))
+        self.size = (width, height)
+        self.bits = int(read("bits_per_pixel"))
+        self.stride = int(read("stride"))
+        if self.bits not in (32, 24, 16):
+            raise RuntimeError(f"unsupported framebuffer depth: {self.bits} bits")
+        log.info("framebuffer %s %dx%d, %d bpp", device, width, height, self.bits)
+
+    def _write(self, image: Image.Image) -> None:
+        width, height = self.size
+        image = image.convert("RGB")
+        if self.bits == 16:  # RGB565, little-endian
+            red, green, blue = image.split()
+            high = ImageChops.add(red.point(lambda v: v & 0xF8), green.point(lambda v: v >> 5))
+            low = ImageChops.add(green.point(lambda v: (v << 3) & 0xE0), blue.point(lambda v: v >> 3))
+            data = Image.merge("LA", (low, high)).tobytes()
+        else:
+            data = image.tobytes("raw", "BGRX" if self.bits == 32 else "BGR")
+        row = width * self.bits // 8
+        if self.stride != row:  # rows are padded in video memory
+            padding = bytes(self.stride - row)
+            data = b"".join(data[y * row:(y + 1) * row] + padding for y in range(height))
+        with open(self.device, "r+b", buffering=0) as framebuffer:
+            framebuffer.write(data)
+
+    def show(self, image: Image.Image, full: bool = False) -> None:
+        self._write(image)
+
+    def clear(self) -> None:
+        self._write(Image.new("RGB", self.size, 0))
 
 
 class FileDisplay:

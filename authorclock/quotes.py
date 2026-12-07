@@ -82,6 +82,11 @@ class QuoteBook:
     def __len__(self) -> int:
         return sum(len(quotes) for quotes in self._by_minute.values())
 
+    def books(self) -> list[tuple[str, str]]:
+        """Every distinct (title, author) in the collection."""
+        return sorted({(q.title, q.author) for quotes in self._by_minute.values()
+                       for q in quotes if q.title})
+
     def for_minute(self, hhmm: str) -> list[Quote]:
         return list(self._by_minute.get(hhmm, ()))
 

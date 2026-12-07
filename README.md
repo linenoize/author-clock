@@ -67,6 +67,27 @@ Edit `/opt/author-clock/config.toml` on the Pi, then
 - `allow_nsfw`: the collection flags some quotes as not safe for work; set to
   `false` to skip them.
 
+## Book covers
+
+When a cover picture is stored for a quote's book, it is drawn to the left of
+the quote; otherwise the quote uses the full width. Covers come from Open
+Library and are downloaded once, on the PC, before the card is prepared:
+
+```powershell
+.\.venv\Scripts\python -m authorclock covers
+```
+
+That takes about an hour for the whole collection (it is deliberately gentle on
+Open Library), can be stopped and re-run, and finds a cover for most but not all
+books. The pictures land in `authorclock\covers` and travel to the Pi with
+`prepare-sd.ps1`. They are not kept in git. Set `show_covers = false` to turn
+thumbnails off.
+
+## Other devices
+
+- **Laptop or old PC:** boots straight to the clock, full screen. See
+  [docs/laptop.md](docs/laptop.md).
+
 ## Checking and troubleshooting
 
 ```

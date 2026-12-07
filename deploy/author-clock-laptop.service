@@ -1,0 +1,23 @@
+[Unit]
+Description=Author clock (literary quotes, full screen on this computer)
+After=time-sync.target systemd-user-sessions.service
+# Take the screen instead of the text login prompt.
+Conflicts=getty@tty1.service
+After=getty@tty1.service
+
+[Service]
+Type=simple
+User=@USER@
+SupplementaryGroups=video
+WorkingDirectory=/opt/author-clock/run
+Environment=PYTHONPATH=/opt/author-clock
+Environment=PYTHONUNBUFFERED=1
+Environment=AUTHORCLOCK_CONFIG=/opt/author-clock/config.toml
+# As root ("+"): stop the console blanking the screen or drawing a cursor over the clock.
+ExecStartPre=+/bin/sh -c 'printf "\033[?25l\033[9;0]\033[2J" > /dev/tty1'
+ExecStart=/usr/bin/python3 -m authorclock run
+Restart=on-failure
+RestartSec=20
+
+[Install]
+WantedBy=multi-user.target

@@ -5,3 +5,4 @@ __pycache__/
 !mockups/*.png
 .remember/
 .topia/
+authorclock/covers/

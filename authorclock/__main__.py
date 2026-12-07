@@ -12,6 +12,7 @@ from datetime import datetime
 from . import __version__
 from .clock import Clock
 from .config import load_config
+from .covers import download_all, load_cover
 from .quotes import QuoteBook
 from .render import render_quote
 from .weather import Weather
@@ -48,6 +49,12 @@ def main(argv: list[str] | None = None) -> int:
     preview.add_argument("--weather", metavar="TEXT",
                          help="footer text to draw instead of fetching the configured weather")
 
+    covers = commands.add_parser(
+        "covers", help="download book covers from Open Library (run on a PC, not the Pi)")
+    covers.add_argument("--limit", type=int, help="only try this many books (for a quick test)")
+    covers.add_argument("--retry-missing", action="store_true",
+                        help="look again for books that had no cover last time")
+
     args = parser.parse_args(argv)
     command = args.command or "run"
     logging.basicConfig(
@@ -64,19 +71,32 @@ def main(argv: list[str] | None = None) -> int:
         """Fetch the weather once, for the one-shot commands."""
         return weather.summary() if weather.enabled and weather.refresh() else None
 
+    def cover_for(quote):
+        if not config["layout"]["show_covers"]:
+            return None
+        return load_cover(quote.title, quote.author)
+
+    if command == "covers":
+        stats = download_all(QuoteBook(allow_nsfw=True).books(), limit=args.limit,
+                             retry_missing=args.retry_missing)
+        print(f"covers: {stats}")
+        return 0
+
     if command == "preview":
         size = tuple(int(part) for part in args.size.lower().split("x"))
         rng = random.Random(args.seed) if args.seed is not None else None
         quote = quotes.pick(args.time or now, rng)
         footer = args.weather or footer_now()
-        render_quote(quote, size, config["layout"], footer).save(args.out)
+        render_quote(quote, size, config["layout"], footer, cover_for(quote)).save(args.out)
         print(f"{quote.time}  {quote.title} — {quote.author}  [{footer or 'no weather'}]  ->  {args.out}")
         return 0
 
-    from .display import EpaperDisplay, FileDisplay
+    from .display import EpaperDisplay, FileDisplay, FramebufferDisplay
 
     if command == "run" and args.png:
         display = FileDisplay(args.png)
+    elif config["display"]["driver"] == "framebuffer":
+        display = FramebufferDisplay()
     else:
         display = EpaperDisplay(config["display"])
 
@@ -86,7 +106,8 @@ def main(argv: list[str] | None = None) -> int:
     if command == "show":
         display.refresh = args.refresh
         quote = quotes.pick(args.time or now)
-        display.show(render_quote(quote, display.size, config["layout"], footer_now()))
+        display.show(render_quote(quote, display.size, config["layout"], footer_now(),
+                                  cover_for(quote)))
         return 0
 
     clock = Clock(config, display, quotes, weather if weather.enabled else None)

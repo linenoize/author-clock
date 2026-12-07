@@ -39,6 +39,10 @@ margin = 36
 min_font_size = 18
 max_font_size = 64
 attribution_font_size = 21
+# Show a thumbnail of the book's cover beside the quote when one has been
+# downloaded (see "Book covers" in the README).
+show_covers = true
+cover_height = 240
 
 [weather]
 # Where the clock lives, e.g. "Portland, Maine". Shown as a small line at the

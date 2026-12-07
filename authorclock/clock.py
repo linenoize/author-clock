@@ -9,6 +9,7 @@ import threading
 import time
 from datetime import datetime, timedelta
 
+from .covers import load_cover
 from .quotes import QuoteBook
 from .render import render_message, render_quote
 
@@ -45,7 +46,9 @@ class Clock:
         quote = self.quotes.pick(minute.strftime("%H:%M"))
         log.debug("%s  %s — %s", quote.time, quote.title, quote.author)
         footer = self.weather.summary() if self.weather else None
-        return render_quote(quote, self.display.size, self.config["layout"], footer)
+        layout = self.config["layout"]
+        cover = load_cover(quote.title, quote.author) if layout["show_covers"] else None
+        return render_quote(quote, self.display.size, layout, footer, cover)
 
     def _is_full_refresh(self, minute: datetime) -> bool:
         every = self.config["display"]["full_refresh_minutes"]

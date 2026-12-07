@@ -12,6 +12,7 @@ DEFAULTS: dict = {
         # Waveshare driver module: epd7in5_V2 (800x480 black/white, the common
         # one), epd7in5_V2_old (V2 panels sold before Sept 2023), epd7in5b_V2
         # (red/black/white), epd7in5_HD (880x528), epd7in5 (V1, 640x384).
+        # "framebuffer" draws on a Linux PC's own screen instead (laptop variant).
         "driver": "epd7in5_V2",
         # full: ~4 s, flashes, cleanest. fast: ~1.5 s, one flash.
         # partial: ~0.4 s, no flash, ghosting builds up (experimental).
@@ -34,6 +35,11 @@ DEFAULTS: dict = {
         "max_font_size": 64,
         "attribution_font_size": 21,
         "cover_height": 240,
+        "show_covers": True,  # book-cover thumbnail beside the quote, when one is stored
+        # For LCD screens (the laptop variant): smooth greyscale text, and
+        # white-on-black. Leave both off for e-paper.
+        "antialias": False,
+        "dark": False,
     },
     "weather": {
         # Where the clock lives, e.g. "Portland, Maine". Empty = no weather.

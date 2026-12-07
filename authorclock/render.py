@@ -6,7 +6,7 @@ import re
 from functools import lru_cache
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageOps
 
 from .quotes import Quote
 
@@ -25,7 +25,7 @@ Span = tuple[str, str]
 Word = list[Span]
 
 
-@lru_cache(maxsize=96)
+@lru_cache(maxsize=128)
 def font(style: str, size: int) -> ImageFont.FreeTypeFont:
     return ImageFont.truetype(str(FONT_DIR / FONT_FILES[style]), size)
 
@@ -125,11 +125,16 @@ def _draw_lines(draw, lines, size: int, left: int, top: float, box_width: int, a
             x += face.getlength(text)
 
 
-def prepare_cover(cover: Image.Image, height: int) -> Image.Image:
-    """Scale a cover to `height` and dither it to pure black/white with a border."""
-    width = max(1, round(cover.width * height / cover.height))
-    grey = ImageOps.autocontrast(cover.convert("L").resize((width, height), Image.LANCZOS), cutoff=1)
-    thumbnail = grey.convert("1")  # Floyd-Steinberg dithering
+def prepare_cover(cover: Image.Image, height: int, max_width: int, mode: str) -> Image.Image:
+    """Scale a cover to fit `height` x `max_width`, in the page's mode, with a border.
+
+    On a 1-bit page the picture is dithered; on a greyscale page it is left smooth.
+    """
+    ratio = min(height / cover.height, max_width / cover.width)
+    width, height = max(1, round(cover.width * ratio)), max(1, round(cover.height * ratio))
+    thumbnail = ImageOps.autocontrast(
+        cover.convert("L").resize((width, height), Image.LANCZOS), cutoff=1
+    ).convert(mode)  # to "1" = Floyd-Steinberg dithering
     ImageDraw.Draw(thumbnail).rectangle((0, 0, width - 1, height - 1), outline=0)
     return thumbnail
 
@@ -153,26 +158,36 @@ def render_quote(
     footer: str | None = None,
     cover: Image.Image | None = None,
 ) -> Image.Image:
-    """Draw `quote` on a white 1-bit image of `size` (width, height).
+    """Draw `quote` on an image of `size` (width, height).
 
     `footer` is a short line (the weather) for the bottom-left corner; the
     attribution keeps to the right of it. `cover` is a book-cover picture to
     sit to the left of the quote.
+
+    Layout sizes are given for an 800x480 panel and scaled to `size`. The image
+    is 1-bit for e-paper, or smooth greyscale when layout["antialias"] is set
+    (LCD screens); layout["dark"] gives white text on black.
     """
     width, height = size
-    margin = layout["margin"]
+    scale = min(width / 800, height / 480)
+
+    def px(value: float) -> int:
+        return max(1, round(value * scale))
+
+    margin = px(layout["margin"])
     box_width = width - 2 * margin
-    image = Image.new("1", size, 1)
+    mode = "L" if layout.get("antialias") else "1"
+    image = Image.new(mode, size, 255 if mode == "L" else 1)
     draw = ImageDraw.Draw(image)
 
     bottom = height - margin
-    attribution_size = layout["attribution_font_size"]
+    attribution_size = px(layout["attribution_font_size"])
     footer_width = 0.0
     footer_block = 0
     if footer:
         footer_lines = _wrap(_paragraphs([(footer, "regular")]), attribution_size, float("inf"))
-        footer_width = footer_lines[0] and sum(w for _, w in footer_lines[0]) + font(
-            "regular", attribution_size).getlength(" ") * (len(footer_lines[0]) - 1)
+        space = font("regular", attribution_size).getlength(" ")
+        footer_width = sum(w for _, w in footer_lines[0]) + space * (len(footer_lines[0]) - 1)
         footer_block = _block_height(1, attribution_size)
         _draw_lines(draw, footer_lines, attribution_size, margin, bottom - footer_block,
                     box_width, "left")
@@ -182,7 +197,9 @@ def render_quote(
             spans.append((", ", "regular"))
         spans.append((quote.author, "regular"))
         # Leave the footer its corner, but never squeeze the attribution below half width.
-        attribution_width = min(box_width * 0.9, max(box_width * 0.5, box_width - footer_width - 24))
+        attribution_width = min(
+            box_width * 0.9, max(box_width * 0.5, box_width - footer_width - px(24))
+        )
         lines = _wrap(_paragraphs(spans), attribution_size, attribution_width)
         if lines is None:  # absurdly long single word; let it use the full width
             lines = _wrap(_paragraphs(spans), attribution_size, float("inf"))
@@ -195,19 +212,25 @@ def render_quote(
     box_height = bottom - margin
     text_left = margin
     if cover is not None:
-        thumbnail = prepare_cover(cover, layout["cover_height"])
+        thumbnail = prepare_cover(
+            cover, min(px(layout["cover_height"]), box_height), round(box_width * 0.3), mode
+        )
+        if layout.get("dark"):  # the whole page is inverted at the end; keep the cover positive
+            thumbnail = ImageChops.invert(thumbnail)
         image.paste(thumbnail, (margin, margin + (box_height - thumbnail.height) // 2))
-        text_left += thumbnail.width + 28
-        box_width -= thumbnail.width + 28
+        text_left += thumbnail.width + px(28)
+        box_width -= thumbnail.width + px(28)
     font_size, lines = _fit(
         _paragraphs(_quote_spans(quote)),
         box_width,
         box_height,
-        layout["min_font_size"],
-        layout["max_font_size"],
+        px(layout["min_font_size"]),
+        px(layout["max_font_size"]),
     )
     top = margin + (box_height - _block_height(len(lines), font_size)) / 2
     _draw_lines(draw, lines, font_size, text_left, top, box_width, "left")
+    if layout.get("dark"):
+        image = ImageChops.invert(image)
     return image
 
 

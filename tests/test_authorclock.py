@@ -260,3 +260,102 @@ def test_footer_and_attribution_do_not_collide(book):
         region = (0, SIZE[1] - 36 - 34, 36 + 300, SIZE[1])
         assert both.crop(region).tobytes() == footer_only.crop(region).tobytes(), quote
         assert ink_box(both)[3] <= SIZE[1] - 20
+
+
+# --- covers, scaling, framebuffer ---
+
+def test_cover_lookup_is_by_title_and_author_and_tolerates_missing(tmp_path):
+    from PIL import Image
+
+    from authorclock.covers import cover_path, load_cover
+
+    assert load_cover("Dune", "Frank Herbert", tmp_path) is None
+    Image.new("L", (200, 320), 90).save(cover_path("Dune", "Frank Herbert", tmp_path))
+    assert load_cover("dune", "FRANK HERBERT", tmp_path).size == (200, 320)
+    assert load_cover("", "", tmp_path) is None
+    cover_path("Emma", "Jane Austen", tmp_path).write_bytes(b"not a jpeg")
+    assert load_cover("Emma", "Jane Austen", tmp_path) is None
+
+
+def test_cover_search_prefers_matching_author_and_remembers_misses(tmp_path, monkeypatch):
+    import io
+    import json
+
+    from PIL import Image
+
+    from authorclock import covers
+
+    monkeypatch.setattr(covers, "PAUSE", 0)
+    jpeg = io.BytesIO()
+    Image.new("RGB", (180, 270), (200, 30, 30)).save(jpeg, "JPEG")
+    calls = []
+
+    def fake_get(url, params=None):
+        calls.append((url, params))
+        if "search.json" in url:
+            if params.get("title") == "Dune":
+                return json.dumps({"docs": [
+                    {"cover_i": 1, "author_name": ["Somebody Else"]},
+                    {"cover_i": 2, "author_name": ["Frank Herbert"]}]}).encode()
+            return b'{"docs": []}'
+        assert url.endswith("/2-M.jpg")
+        return jpeg.getvalue()
+
+    monkeypatch.setattr(covers, "_get", fake_get)
+    books = [("Dune", "Frank Herbert"), ("Unfindable", "Nobody")]
+    assert covers.download_all(books, tmp_path) == {"already": 0, "found": 1, "missing": 1, "errors": 0}
+    assert covers.load_cover("Dune", "Frank Herbert", tmp_path).height == covers.STORED_HEIGHT
+    calls.clear()
+    assert covers.download_all(books, tmp_path) == {"already": 1, "found": 0, "missing": 1, "errors": 0}
+    assert calls == []  # nothing re-fetched on a second run
+
+
+def test_cover_never_squeezes_text_out_of_the_panel(book):
+    from PIL import Image
+
+    wide = Image.new("L", (900, 300), 128)  # box-set style, wider than tall
+    tall = Image.new("L", (200, 320), 128)
+    longest = max((q for h in range(24) for m in range(60)
+                   for q in book.for_minute(f"{h:02d}:{m:02d}")), key=lambda q: len(q.text))
+    for cover in (wide, tall):
+        image = render_quote(longest, SIZE, LAYOUT, "34° Light snow · H 38° L 27°", cover)
+        left, top, right, bottom = ink_box(image)
+        assert top >= 20 and bottom <= SIZE[1] - 20 and right <= SIZE[0] - 20
+
+
+def test_layout_scales_to_a_laptop_screen_in_greyscale_and_dark(book):
+    layout = dict(LAYOUT, antialias=True)
+    quote = book.pick("09:00", random.Random(2))
+    light = render_quote(quote, (1366, 768), layout)
+    assert light.mode == "L" and light.size == (1366, 768)
+    left, top, right, bottom = ink_box(light)
+    assert right - left > 1366 * 0.6  # text grew with the screen rather than staying 800px wide
+    assert len(light.getcolors()) > 2  # smooth edges, not just black and white
+    dark = render_quote(quote, (1366, 768), dict(layout, dark=True))
+    assert dark.getpixel((0, 0)) == 0 and light.getpixel((0, 0)) == 255
+
+
+@pytest.mark.parametrize("bits,stride,pixel", [
+    (32, 64 * 4, b"\x00\x00\xff\x00"),   # red as B,G,R,X
+    (32, 64 * 4 + 16, b"\x00\x00\xff\x00"),
+    (16, 64 * 2, b"\x00\xf8"),            # red in RGB565, little-endian
+])
+def test_framebuffer_display_writes_native_pixels(tmp_path, bits, stride, pixel):
+    from PIL import Image
+
+    from authorclock.display import FramebufferDisplay
+
+    (tmp_path / "virtual_size").write_text("64,48\n")
+    (tmp_path / "bits_per_pixel").write_text(f"{bits}\n")
+    (tmp_path / "stride").write_text(f"{stride}\n")
+    device = tmp_path / "fb0"
+    device.write_bytes(bytes(stride * 48))
+    display = FramebufferDisplay(str(device), str(tmp_path))
+    assert display.size == (64, 48)
+    display.show(Image.new("RGB", (64, 48), (255, 0, 0)))
+    data = device.read_bytes()
+    assert len(data) == stride * 48
+    assert data[:len(pixel)] == pixel
+    assert data[stride:stride + len(pixel)] == pixel  # second row starts at the stride
+    display.clear()
+    assert device.read_bytes() == bytes(stride * 48)
