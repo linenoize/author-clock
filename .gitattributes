@@ -1,0 +1,4 @@
+# Shell scripts and unit files are copied to the Pi as-is: CRLF would break them.
+* text=auto eol=lf
+*.ttf binary
+*.png binary

@@ -1,0 +1,56 @@
+# Author clock settings. On the Pi this file lives at /opt/author-clock/config.toml;
+# after editing run:  sudo systemctl restart author-clock
+
+[display]
+# Which Waveshare 7.5" panel is attached (see the label on the back of the panel):
+#   epd7in5_V2      800x480 black/white, "V2" label       <- the common one
+#   epd7in5_V2_old  same panel, sold before September 2023 (try if V2 shows nothing/garbage)
+#   epd7in5b_V2     800x480 red/black/white, "(B) V2"     (slow: ~15 s per refresh)
+#   epd7in5_HD      880x528 black/white
+#   epd7in5         640x384 black/white, original V1
+driver = "epd7in5_V2"
+
+# How the panel redraws each minute:
+#   full     ~4 s, flashes black/white several times, cleanest image
+#   fast     ~1.5 s, one quick flash
+#   partial  ~0.4 s, no flash, but faint ghosts of old text build up (experimental)
+refresh = "fast"
+
+# With fast/partial, also do a full refresh every N minutes to clear ghosting
+# (60 = on the hour, 0 = never).
+full_refresh_minutes = 60
+
+# 180 flips the picture if the panel is mounted with the ribbon cable at the top.
+rotate = 0
+
+# Start drawing this many seconds before the minute turns. Raise it if the new
+# quote appears late, lower it if it appears early.
+lead_seconds = 4.0
+
+# Blank the panel when the service stops, rather than leave a stale time on it.
+clear_on_exit = true
+
+[quotes]
+# The collection marks some quotes as not safe for work; they are skipped unless true.
+allow_nsfw = true
+
+[layout]
+margin = 36
+min_font_size = 18
+max_font_size = 64
+attribution_font_size = 21
+
+[weather]
+# Where the clock lives, e.g. "Portland, Maine". Shown as a small line at the
+# bottom left ("34° Light snow · H 38° L 27°"). Leave empty for no weather.
+location = ""
+# Or pin it exactly (these win over `location`):
+# latitude = 43.66
+# longitude = -70.26
+units = "fahrenheit"   # or "celsius"
+refresh_minutes = 20
+
+[time]
+# A Pi has no battery clock; at boot, wait up to this long for the network time
+# before showing anything (0 = don't wait).
+wait_for_sync_seconds = 180

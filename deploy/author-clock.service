@@ -1,0 +1,21 @@
+[Unit]
+Description=Author clock (literary quotes on e-paper)
+# The clock itself waits for NTP (and says so on the panel), so no network dependency here.
+After=time-sync.target
+
+[Service]
+Type=simple
+User=@USER@
+SupplementaryGroups=spi gpio
+WorkingDirectory=/opt/author-clock/run
+Environment=PYTHONPATH=/opt/author-clock
+Environment=PYTHONUNBUFFERED=1
+Environment=AUTHORCLOCK_CONFIG=/opt/author-clock/config.toml
+ExecStart=/usr/bin/python3 -m authorclock run
+Restart=on-failure
+RestartSec=20
+# Stopping blanks the panel, which takes several seconds.
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target

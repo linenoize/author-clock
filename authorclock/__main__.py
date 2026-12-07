@@ -1,0 +1,104 @@
+"""Command line entry point: python3 -m authorclock [run|show|clear|preview]."""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import random
+import signal
+import sys
+from datetime import datetime
+
+from . import __version__
+from .clock import Clock
+from .config import load_config
+from .quotes import QuoteBook
+from .render import render_quote
+from .weather import Weather
+
+
+def _hhmm(value: str) -> str:
+    try:
+        return datetime.strptime(value, "%H:%M").strftime("%H:%M")
+    except ValueError:
+        raise argparse.ArgumentTypeError("time must be HH:MM (24-hour)") from None
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="authorclock", description=__doc__)
+    parser.add_argument("--config", help="path to config.toml")
+    parser.add_argument("-v", "--verbose", action="store_true", help="log every quote shown")
+    parser.add_argument("--version", action="version", version=__version__)
+    commands = parser.add_subparsers(dest="command")
+
+    run = commands.add_parser("run", help="run the clock (default)")
+    run.add_argument("--png", metavar="FILE", help="write frames to a PNG instead of the panel")
+
+    show = commands.add_parser("show", help="draw one quote on the panel and exit (hardware test)")
+    show.add_argument("--time", type=_hhmm, help="HH:MM to show (default: now)")
+    show.add_argument("--refresh", choices=("full", "fast", "partial"), default="full")
+
+    commands.add_parser("clear", help="blank the panel")
+
+    preview = commands.add_parser("preview", help="render a quote to a PNG (no hardware needed)")
+    preview.add_argument("--time", type=_hhmm, help="HH:MM to render (default: now)")
+    preview.add_argument("--out", default="preview.png")
+    preview.add_argument("--seed", type=int, help="make the quote choice repeatable")
+    preview.add_argument("--size", default="800x480", help="WIDTHxHEIGHT")
+    preview.add_argument("--weather", metavar="TEXT",
+                         help="footer text to draw instead of fetching the configured weather")
+
+    args = parser.parse_args(argv)
+    command = args.command or "run"
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO,
+        format="%(levelname)s %(name)s: %(message)s",
+    )
+    logging.getLogger("PIL").setLevel(logging.INFO)
+    config = load_config(args.config)
+    quotes = QuoteBook(allow_nsfw=config["quotes"]["allow_nsfw"])
+    now = datetime.now().strftime("%H:%M")
+    weather = Weather(config["weather"])
+
+    def footer_now() -> str | None:
+        """Fetch the weather once, for the one-shot commands."""
+        return weather.summary() if weather.enabled and weather.refresh() else None
+
+    if command == "preview":
+        size = tuple(int(part) for part in args.size.lower().split("x"))
+        rng = random.Random(args.seed) if args.seed is not None else None
+        quote = quotes.pick(args.time or now, rng)
+        footer = args.weather or footer_now()
+        render_quote(quote, size, config["layout"], footer).save(args.out)
+        print(f"{quote.time}  {quote.title} — {quote.author}  [{footer or 'no weather'}]  ->  {args.out}")
+        return 0
+
+    from .display import EpaperDisplay, FileDisplay
+
+    if command == "run" and args.png:
+        display = FileDisplay(args.png)
+    else:
+        display = EpaperDisplay(config["display"])
+
+    if command == "clear":
+        display.clear()
+        return 0
+    if command == "show":
+        display.refresh = args.refresh
+        quote = quotes.pick(args.time or now)
+        display.show(render_quote(quote, display.size, config["layout"], footer_now()))
+        return 0
+
+    clock = Clock(config, display, quotes, weather if weather.enabled else None)
+    for signum in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(signum, lambda *_: clock.stop.set())
+    logging.getLogger(__name__).info("author clock %s: %d quotes loaded", __version__, len(quotes))
+    try:
+        clock.run()
+    finally:
+        clock.shutdown()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
