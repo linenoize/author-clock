@@ -49,6 +49,14 @@ Things to know:
 
 - **Sideways by default.** The clock is drawn landscape, so stand the Nook on
   its side. Long-press the screen for options: portrait, dark, hourly flash.
+- **Weather town.** Long-press the screen, tap **Weather…**, and type a town
+  and state (`Portland Maine`, `Portland ME`) or a ZIP code. The Nook looks it
+  up over Wi-Fi and remembers it, also after a restart or an app update. The
+  same box switches between Fahrenheit and Celsius; leave the town empty for
+  no weather. Until it is changed, the town from `config.toml` is used.
+- **Moving house.** After a move, join the new Wi-Fi (Nook button, then
+  Settings), set the time zone there if it changed, restart the Nook so the
+  clock comes back, and set the weather town as above.
 - **Hourly flash.** Once an hour the screen goes black for a moment to clear
   e-ink ghosting. Turn it off in the options if you dislike it.
 - **Battery.** The screen is kept awake, so the battery lasts days, not weeks.

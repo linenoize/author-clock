@@ -92,16 +92,19 @@ def main() -> None:
     }
     latitude, longitude = config["weather"]["latitude"], config["weather"]["longitude"]
     place = config["weather"]["location"]
+    label = place
     if latitude is None and place:
         latitude, longitude, label = weather.geocode(place)
         print(f"weather: {place!r} -> {label} ({latitude}, {longitude})")
     if latitude is not None:
         settings["latitude"], settings["longitude"] = latitude, longitude
+        # Shown in the on-device weather dialog (long-press > Weather), where it can be changed.
+        settings["place"] = label
     else:
         print("weather: no location set; the clock will show none")
     (assets / "settings.properties").write_text(
         "".join(f"{key}={value}\n" for key, value in settings.items()),
-        encoding="ascii", newline="\n")
+        encoding="utf-8", newline="\n")
     print(f"assets: {len(rows)} quotes, {len(covers)} covers -> {assets}")
 
 

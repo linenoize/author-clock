@@ -28,9 +28,14 @@ import android.text.TextPaint;
 import android.text.TextUtils;
 import android.text.style.LeadingMarginSpan;
 import android.text.style.MetricAffectingSpan;
+import android.text.InputType;
 import android.util.Log;
 import android.view.View;
 import android.view.WindowManager;
+import android.widget.CheckBox;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -41,6 +46,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.URLEncoder;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.HashMap;
@@ -98,6 +104,8 @@ public class ClockActivity extends Activity {
     private volatile long weatherAt;
     private volatile long weatherTriedAt;
     private volatile boolean weatherBusy;
+    /** Goes up when the place or units change, so a forecast already on its way is dropped. */
+    private volatile int weatherVersion;
 
     private final BroadcastReceiver tick = new BroadcastReceiver() {
         @Override
@@ -276,7 +284,225 @@ public class ClockActivity extends Activity {
                     }
                 })
                 .setNegativeButton("Cancel", null)
+                .setNeutralButton("Weather\u2026", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        showWeatherOptions();
+                    }
+                })
                 .show();
+    }
+
+    /** A weather setting: what was chosen on the device, else what the app was built with. */
+    private String weatherSetting(String key) {
+        return prefs.getString(key, settings.getProperty(key, ""));
+    }
+
+    private void showWeatherOptions() {
+        final String current = weatherSetting("latitude").length() == 0 ? "" : weatherSetting("place");
+        int pad = (int) (16 * getResources().getDisplayMetrics().density);
+        AlertDialog.Builder builder = new AlertDialog.Builder(this);
+        // Views made with the dialog's own theme get text colours that show on its background.
+        Context themed = Build.VERSION.SDK_INT >= 11 ? builder.getContext() : this;
+        LinearLayout box = new LinearLayout(themed);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(pad, pad / 2, pad, 0);
+        TextView label = new TextView(themed);
+        label.setText("Town and state, or ZIP code, for example \"Portland Maine\". Leave empty for no weather.");
+        box.addView(label);
+        final EditText place = new EditText(themed);
+        place.setSingleLine(true);
+        place.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        place.setText(current);
+        place.setSelection(current.length());
+        box.addView(place);
+        final CheckBox celsius = new CheckBox(themed);
+        celsius.setText("Celsius");
+        celsius.setChecked("celsius".equals(weatherSetting("units")));
+        box.addView(celsius);
+        AlertDialog dialog = builder
+                .setTitle("Weather")
+                .setView(box)
+                .setPositiveButton("Save", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        String typed = place.getText().toString().trim();
+                        ((android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
+                                .hideSoftInputFromWindow(place.getWindowToken(), 0);
+                        SharedPreferences.Editor editor = prefs.edit();
+                        editor.putString("units", celsius.isChecked() ? "celsius" : "fahrenheit");
+                        if (typed.length() == 0) {
+                            editor.putString("latitude", "").putString("longitude", "").putString("place", "");
+                        }
+                        editor.commit();
+                        weatherChanged();
+                        if (typed.length() > 0 && !typed.equals(current)) {
+                            lookUpPlace(typed);
+                        }
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .create();
+        dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
+        dialog.show();
+    }
+
+    /** Forget the forecast on screen and ask for a new one. */
+    private void weatherChanged() {
+        weatherVersion++;
+        weather = null;
+        weatherAt = 0;
+        weatherTriedAt = 0;
+        view.invalidate();
+        refreshWeather();
+    }
+
+    private void lookUpPlace(final String typed) {
+        final AlertDialog status = new AlertDialog.Builder(this)
+                .setTitle("Weather")
+                .setMessage("Looking up " + typed + "\u2026")
+                .setPositiveButton("OK", null)
+                .show();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                String message;
+                try {
+                    final String[] found = geocode(typed);
+                    if (found == null) {
+                        message = "No place found for \"" + typed + "\". The weather was left as it was.";
+                    } else {
+                        prefs.edit().putString("latitude", found[0]).putString("longitude", found[1])
+                                .putString("place", found[2]).commit();
+                        message = "Weather set to " + found[2] + ".";
+                    }
+                } catch (Exception e) {
+                    Log.w(TAG, "place lookup failed: " + e);
+                    message = "Could not look the place up. Is Wi-Fi connected? The weather was left as it was.";
+                }
+                final String result = message;
+                handler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (status.isShowing()) {
+                            status.setMessage(result);
+                        }
+                        weatherChanged();
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private static final HashMap<String, String> STATES = new HashMap<String, String>();
+    static {
+        String all = "al=alabama,ak=alaska,az=arizona,ar=arkansas,ca=california,co=colorado,ct=connecticut,"
+                + "de=delaware,dc=district of columbia,fl=florida,ga=georgia,hi=hawaii,id=idaho,il=illinois,"
+                + "in=indiana,ia=iowa,ks=kansas,ky=kentucky,la=louisiana,me=maine,md=maryland,"
+                + "ma=massachusetts,mi=michigan,mn=minnesota,ms=mississippi,mo=missouri,mt=montana,"
+                + "ne=nebraska,nv=nevada,nh=new hampshire,nj=new jersey,nm=new mexico,ny=new york,"
+                + "nc=north carolina,nd=north dakota,oh=ohio,ok=oklahoma,or=oregon,pa=pennsylvania,"
+                + "ri=rhode island,sc=south carolina,sd=south dakota,tn=tennessee,tx=texas,ut=utah,"
+                + "vt=vermont,va=virginia,wa=washington,wv=west virginia,wi=wisconsin,wy=wyoming";
+        for (String pair : all.split(",")) {
+            STATES.put(pair.substring(0, 2), pair.substring(3));
+        }
+    }
+
+    /**
+     * Look a place up with Open-Meteo -> {latitude, longitude, "Town, State"}, or null if unknown.
+     * The service matches on the town name (or ZIP code) alone, so the rest of what was typed
+     * ("Maine", "ME", a ZIP code) is used to choose among the towns it returns.
+     */
+    private static String[] geocode(String typed) throws Exception {
+        String name = typed, hint = "";
+        int comma = typed.indexOf(',');
+        if (comma >= 0) {
+            name = typed.substring(0, comma);
+            hint = typed.substring(comma + 1);
+        }
+        name = name.trim();
+        if (comma < 0) {
+            // "Portland ME 04101": a ZIP code or state at the end is a hint, not part of the town's name.
+            while (true) {
+                String[] w = name.split(" +");
+                int n = w.length;
+                String last = w[n - 1].toLowerCase(Locale.US);
+                int take = 0;
+                if (n > 2 && STATES.containsValue(w[n - 2].toLowerCase(Locale.US) + " " + last)) {
+                    take = 2;
+                } else if (n > 1 && (STATES.containsKey(last) || STATES.containsValue(last)
+                        || last.matches("[0-9]{5}"))) {
+                    take = 1;
+                }
+                if (take == 0) {
+                    break;
+                }
+                for (int i = n - 1; i >= n - take; i--) {
+                    hint = w[i] + " " + hint;
+                }
+                name = name.substring(0, name.lastIndexOf(w[n - take])).trim();
+            }
+        }
+        // "Hiawassee GA 30546" has no comma: move words from the end into the hint until a town matches.
+        for (int attempt = 0; attempt < 3 && name.length() > 0; attempt++) {
+            String url = "http://geocoding-api.open-meteo.com/v1/search?count=10&language=en&format=json&name="
+                    + URLEncoder.encode(name, "UTF-8");
+            JSONArray results = new JSONObject(fetch(url)).optJSONArray("results");
+            if (results != null && results.length() > 0) {
+                String[] words = hint.toLowerCase(Locale.US).replace(',', ' ').trim().split("\\s+");
+                JSONObject best = null;
+                int bestScore = -1;
+                for (int i = 0; i < results.length(); i++) {
+                    int score = placeScore(results.getJSONObject(i), words);
+                    if (score > bestScore) { // the first (most relevant) wins ties
+                        bestScore = score;
+                        best = results.getJSONObject(i);
+                    }
+                }
+                String label = best.optString("name");
+                String region = best.optString("admin1");
+                if (region.length() == 0) {
+                    region = best.optString("country");
+                }
+                if (region.length() > 0) {
+                    label += ", " + region;
+                }
+                return new String[] {
+                    String.valueOf(best.getDouble("latitude")), String.valueOf(best.getDouble("longitude")), label};
+            }
+            int space = name.lastIndexOf(' ');
+            if (comma >= 0 || space < 0) {
+                break;
+            }
+            hint = name.substring(space + 1) + " " + hint;
+            name = name.substring(0, space).trim();
+        }
+        return null;
+    }
+
+    private static int placeScore(JSONObject result, String[] words) {
+        String region = result.optString("admin1").toLowerCase(Locale.US);
+        String county = result.optString("admin2").toLowerCase(Locale.US);
+        String country = result.optString("country").toLowerCase(Locale.US);
+        String code = result.optString("country_code").toLowerCase(Locale.US);
+        String postcodes = String.valueOf(result.optJSONArray("postcodes"));
+        int score = 0;
+        for (String word : words) {
+            if (word.length() == 0) {
+                continue;
+            }
+            if (word.equals(code) || (STATES.containsKey(word) && STATES.get(word).equals(region))) {
+                score++;
+            } else if (Character.isDigit(word.charAt(0))) {
+                score += postcodes.contains("\"" + word + "\"") ? 1 : 0;
+            } else if (word.length() > 2
+                    && (region.contains(word) || county.contains(word) || country.contains(word))) {
+                score++;
+            }
+        }
+        return score;
     }
 
     // --- quotes ---
@@ -441,8 +667,10 @@ public class ClockActivity extends Activity {
     // --- weather ---
 
     private void refreshWeather() {
-        final String latitude = settings.getProperty("latitude", "");
-        final String longitude = settings.getProperty("longitude", "");
+        final String latitude = weatherSetting("latitude");
+        final String longitude = weatherSetting("longitude");
+        final String units = weatherSetting("units").length() == 0 ? "fahrenheit" : weatherSetting("units");
+        final int version = weatherVersion;
         if (latitude.length() == 0 || longitude.length() == 0 || weatherBusy) {
             return;
         }
@@ -464,15 +692,26 @@ public class ClockActivity extends Activity {
                             + "&longitude=" + longitude
                             + "&current=temperature_2m,weather_code"
                             + "&daily=temperature_2m_max,temperature_2m_min"
-                            + "&temperature_unit=" + settings.getProperty("units", "fahrenheit")
+                            + "&temperature_unit=" + units
                             + "&timezone=auto&forecast_days=1";
-                    weather = summarise(new JSONObject(fetch(url)));
-                    weatherAt = System.currentTimeMillis();
-                    view.postInvalidate();
+                    String summary = summarise(new JSONObject(fetch(url)));
+                    if (version == weatherVersion) {
+                        weather = summary;
+                        weatherAt = System.currentTimeMillis();
+                        view.postInvalidate();
+                    }
                 } catch (Exception e) {
                     Log.w(TAG, "weather failed: " + e);
                 } finally {
                     weatherBusy = false;
+                    if (version != weatherVersion) { // the place changed meanwhile: fetch for the new one
+                        handler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                refreshWeather();
+                            }
+                        });
+                    }
                 }
             }
         }).start();
