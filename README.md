@@ -66,6 +66,32 @@ Edit `/opt/author-clock/config.toml` on the Pi, then
   account). Empty means no weather. `units` is `fahrenheit` or `celsius`.
 - `allow_nsfw`: the collection flags some quotes as not safe for work; set to
   `false` to skip them.
+- `typeface`: `baskerville` (default), `garamond` or `caslon`.
+- `drop_cap = true`: a large first letter on quotes long enough to wrap around
+  one. `hanging_quotes` (opening quotation marks sit in the margin) and
+  `ornament` (a small rule above the credit) are on by default.
+- `[night]`: quiet hours, `22:00` to `07:00` as shipped. During them the quote
+  changes every `refresh_minutes` (5) instead of every minute, the hourly
+  flashing refresh is skipped, and NSFW quotes are left out. Set `start` and
+  `end` to `""` to turn night mode off.
+- `no_repeats`: a minute's quotes take turns, so the same one does not come up
+  two days running. Minutes with a single quote still repeat.
+
+## Literary dates
+
+On an author's birthday, or a bookish day such as Bloomsday, the bottom-left
+line takes turns each minute between the weather and a line like
+`Virginia Woolf, born 1882`. The list is `authorclock/data/literary_dates.csv`
+(`MM-DD|text`). Add your own lines above the marker line in that file. The
+birthdays below it come from Wikidata and are rebuilt with:
+
+```powershell
+.\.venv\Scripts\python -m authorclock dates
+```
+
+Names shared by several writers are skipped rather than guessed, so about half
+the collection's authors have a birthday listed. Turn the feature off with
+`literary_dates = false`.
 
 ## Book covers
 
@@ -82,6 +108,10 @@ Open Library), can be stopped and re-run, and finds a cover for most but not all
 books. The pictures land in `authorclock\covers` and travel to the Pi with
 `prepare-sd.ps1`. They are not kept in git. Set `show_covers = false` to turn
 thumbnails off.
+
+Covers downloaded by an earlier version were small. `covers --upgrade` fetches
+them again at Open Library's large size, which matters most on a sharp screen
+like the Nook's.
 
 ## Other devices
 
@@ -127,4 +157,6 @@ python -m venv .venv; .\.venv\Scripts\pip install pillow pytest
   Johannes Enevoldsen, after Jaap Meijers' e-reader clock; CC BY-NC-SA 2.5
   (non-commercial use only).
 - Panel drivers in `authorclock/waveshare_epd`: Waveshare, MIT-style licence in each file.
-- Font: Libre Baskerville, SIL Open Font License (`authorclock/fonts/OFL.txt`).
+- Fonts: Libre Baskerville, EB Garamond and Libre Caslon Text, each under the SIL
+  Open Font License (`authorclock/fonts/OFL-*.txt`).
+- Author birthdays: Wikidata (CC0). Covers: Open Library.

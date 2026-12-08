@@ -19,9 +19,11 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from authorclock import weather  # noqa: E402
-from authorclock.config import load_config  # noqa: E402
+from authorclock.config import load_config, parse_hhmm  # noqa: E402
 from authorclock.covers import COVER_DIR, cover_path  # noqa: E402
+from authorclock.dates import DATES_FILE  # noqa: E402
 from authorclock.quotes import QuoteBook  # noqa: E402
+from authorclock.render import TYPEFACES  # noqa: E402
 
 FONT_DIR = ROOT / "authorclock" / "fonts"
 
@@ -51,12 +53,23 @@ def main() -> None:
                         cover = path.name
                         covers.add(path)
                 rows.append("\t".join(field(part) for part in (
-                    quote.time, quote.time_text, quote.text, quote.title, quote.author, cover)))
+                    quote.time, quote.time_text, quote.text, quote.title, quote.author, cover,
+                    "1" if quote.nsfw else "0")))
     (assets / "quotes.tsv").write_text("\n".join(rows) + "\n", encoding="utf-8", newline="\n")
     for path in covers:
         shutil.copy(path, assets / "covers" / path.name)
-    for path in FONT_DIR.glob("*.ttf"):
-        shutil.copy(path, assets / "fonts" / path.name)
+    # Only the chosen typeface goes into the app, under fixed names.
+    prefix, font_scale = TYPEFACES[config["layout"]["typeface"]]
+    for style in ("Regular", "Bold", "Italic"):
+        shutil.copy(FONT_DIR / f"{prefix}-{style}.ttf", assets / "fonts" / f"{style}.ttf")
+    if config["quotes"]["literary_dates"]:
+        shutil.copy(DATES_FILE, assets / "dates.csv")
+
+    def yes(value: bool) -> str:
+        return "true" if value else "false"
+
+    night, layout = config["night"], config["layout"]
+    start, end = parse_hhmm(night["start"]), parse_hhmm(night["end"])
 
     settings = {
         "units": config["weather"]["units"],
@@ -65,6 +78,17 @@ def main() -> None:
         "dark": "false",
         "flash": "true",
         "portrait": "false",
+        "font_scale": font_scale,
+        "hanging_quotes": yes(layout["hanging_quotes"]),
+        "ornament": yes(layout["ornament"]),
+        "drop_cap": yes(layout["drop_cap"]),
+        "no_repeats": yes(config["quotes"]["no_repeats"]),
+        # Quiet hours as minutes of the day; empty = no night mode.
+        "night_start": "" if start is None else start,
+        "night_end": "" if end is None else end,
+        "night_skip_nsfw": yes(night["skip_nsfw"]),
+        "night_refresh_minutes": night["refresh_minutes"],
+        "night_flash": yes(night["full_refresh"]),
     }
     latitude, longitude = config["weather"]["latitude"], config["weather"]["longitude"]
     place = config["weather"]["location"]

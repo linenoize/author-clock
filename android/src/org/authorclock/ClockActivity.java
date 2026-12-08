@@ -14,6 +14,7 @@ import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.os.Build;
@@ -24,6 +25,8 @@ import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.StaticLayout;
 import android.text.TextPaint;
+import android.text.TextUtils;
+import android.text.style.LeadingMarginSpan;
 import android.text.style.MetricAffectingSpan;
 import android.util.Log;
 import android.view.View;
@@ -62,12 +65,22 @@ public class ClockActivity extends Activity {
         "Portrait",
     };
 
+    private static final String OPENING_MARKS = "\u201c\u2018\"'";
+    private static final int DROP_CAP_LINES = 3;
+
     /** One row of quotes.tsv. */
     private static final class Quote {
         String timeText = "", text = "", title = "", author = "", cover = "";
+        boolean nsfw;
     }
 
     private final HashMap<String, ArrayList<Quote>> quotes = new HashMap<String, ArrayList<Quote>>();
+    /** "MM-dd" -> literary lines for that day (birthdays, Bloomsday...). */
+    private final HashMap<String, ArrayList<String>> dates = new HashMap<String, ArrayList<String>>();
+    private SharedPreferences history;
+    private float em = 1f;
+    /** A minute of the day to show once instead of now (testing: am start --es time 07:00). */
+    private int forcedMinute = -1;
     private final Random random = new Random();
     private final Handler handler = new Handler();
     private Properties settings = new Properties();
@@ -109,10 +122,13 @@ public class ClockActivity extends Activity {
             Log.w(TAG, "no settings", e);
         }
         prefs = getPreferences(MODE_PRIVATE);
-        regular = Typeface.createFromAsset(getAssets(), "fonts/LibreBaskerville-Regular.ttf");
-        bold = Typeface.createFromAsset(getAssets(), "fonts/LibreBaskerville-Bold.ttf");
-        italic = Typeface.createFromAsset(getAssets(), "fonts/LibreBaskerville-Italic.ttf");
+        history = getSharedPreferences("history", MODE_PRIVATE);
+        em = Float.parseFloat(settings.getProperty("font_scale", "1"));
+        regular = Typeface.createFromAsset(getAssets(), "fonts/Regular.ttf");
+        bold = Typeface.createFromAsset(getAssets(), "fonts/Bold.ttf");
+        italic = Typeface.createFromAsset(getAssets(), "fonts/Italic.ttf");
         applyOrientation();
+        applyExtras(getIntent());
 
         view = new ClockView(this);
         view.setOnLongClickListener(new View.OnLongClickListener() {
@@ -137,6 +153,33 @@ public class ClockActivity extends Activity {
                 });
             }
         }).start();
+    }
+
+    /**
+     * For trying things out over adb, e.g.
+     *   adb shell am start -n org.authorclock/.ClockActivity --es time 07:00 --ez drop_cap true
+     * shows the 07:00 quote until the minute next changes, with a drop cap until restart.
+     */
+    private void applyExtras(Intent intent) {
+        if (intent == null) {
+            return;
+        }
+        for (String key : new String[] {"drop_cap", "hanging_quotes", "ornament"}) {
+            if (intent.hasExtra(key)) {
+                settings.setProperty(key, String.valueOf(intent.getBooleanExtra(key, false)));
+            }
+        }
+        String time = intent.getStringExtra("time");
+        if (time != null && time.matches("\\d{1,2}:\\d{2}")) {
+            String[] parts = time.split(":");
+            forcedMinute = (Integer.parseInt(parts[0]) % 24) * 60 + Integer.parseInt(parts[1]) % 60;
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        applyExtras(intent); // onResume follows and redraws
     }
 
     @Override
@@ -174,6 +217,28 @@ public class ClockActivity extends Activity {
     }
 
     // --- options (long-press the screen) ---
+
+    private boolean flag(String key) {
+        return "true".equals(settings.getProperty(key, "false"));
+    }
+
+    private int number(String key, int fallback) {
+        try {
+            return Integer.parseInt(settings.getProperty(key, "").trim());
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+
+    /** Quiet hours, from night_start to night_end (minutes of the day; may run past midnight). */
+    private boolean isNight(int minuteOfDay) {
+        int start = number("night_start", -1), end = number("night_end", -1);
+        if (start < 0 || end < 0 || start == end) {
+            return false;
+        }
+        return start < end ? minuteOfDay >= start && minuteOfDay < end
+                : minuteOfDay >= start || minuteOfDay < end;
+    }
 
     private boolean option(String key) {
         return prefs.getBoolean(key, "true".equals(settings.getProperty(key, "false")));
@@ -232,6 +297,7 @@ public class ClockActivity extends Activity {
                 q.title = f[3];
                 q.author = f[4];
                 q.cover = f[5];
+                q.nsfw = f.length > 6 && "1".equals(f[6]);
                 ArrayList<Quote> list = quotes.get(f[0]);
                 if (list == null) {
                     list = new ArrayList<Quote>();
@@ -243,6 +309,63 @@ public class ClockActivity extends Activity {
         } catch (Exception e) {
             Log.e(TAG, "could not load quotes", e);
         }
+        try {
+            BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(getAssets().open("dates.csv"), "UTF-8"));
+            String line;
+            while ((line = reader.readLine()) != null) {
+                line = line.trim();
+                int bar = line.indexOf('|');
+                if (line.startsWith("#") || bar != 5 || bar == line.length() - 1) {
+                    continue;
+                }
+                ArrayList<String> list = dates.get(line.substring(0, 5));
+                if (list == null) {
+                    list = new ArrayList<String>();
+                    dates.put(line.substring(0, 5), list);
+                }
+                list.add(line.substring(6).trim());
+            }
+            reader.close();
+        } catch (Exception e) {
+            Log.i(TAG, "no literary dates: " + e);
+        }
+    }
+
+    /**
+     * Picks one of `candidates` (positions in the minute's list). With no_repeats
+     * a quote is not shown again at its minute until the others have had a turn.
+     */
+    private int choose(String minuteKey, ArrayList<Integer> candidates) {
+        if (!flag("no_repeats")) {
+            return candidates.get(random.nextInt(candidates.size()));
+        }
+        ArrayList<Integer> seen = new ArrayList<Integer>();
+        for (String part : history.getString(minuteKey, "").split(",")) {
+            try {
+                Integer index = Integer.valueOf(part);
+                if (candidates.contains(index) && !seen.contains(index)) {
+                    seen.add(index);
+                }
+            } catch (NumberFormatException e) {
+                // empty or damaged entry
+            }
+        }
+        ArrayList<Integer> fresh = new ArrayList<Integer>(candidates);
+        fresh.removeAll(seen);
+        if (fresh.isEmpty()) { // everything has had a turn: start over, but not with the last one
+            Integer last = seen.isEmpty() ? null : seen.get(seen.size() - 1);
+            seen.clear();
+            fresh.addAll(candidates);
+            if (last != null && candidates.size() > 1) {
+                seen.add(last);
+                fresh.remove(last);
+            }
+        }
+        Integer choice = fresh.get(random.nextInt(fresh.size()));
+        seen.add(choice);
+        history.edit().putString(minuteKey, TextUtils.join(",", seen)).commit();
+        return choice;
     }
 
     private static Quote fallback(int hour, int minute) {
@@ -260,7 +383,18 @@ public class ClockActivity extends Activity {
             return;
         }
         Calendar now = Calendar.getInstance();
-        int hour = now.get(Calendar.HOUR_OF_DAY), minute = now.get(Calendar.MINUTE);
+        int minuteOfDay = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE);
+        boolean night = isNight(minuteOfDay);
+        if (forcedMinute >= 0) {
+            minuteOfDay = forcedMinute;
+            night = false;
+            forcedMinute = -1;
+            shownMinute = "";
+        }
+        // At night the quote only changes every few minutes.
+        int step = night ? Math.max(1, number("night_refresh_minutes", 1)) : 1;
+        int slot = minuteOfDay - minuteOfDay % step;
+        int hour = slot / 60, minute = slot % 60;
         String key = String.format(Locale.US, "%02d:%02d", hour, minute);
         refreshWeather();
         if (key.equals(shownMinute)) {
@@ -270,7 +404,14 @@ public class ClockActivity extends Activity {
         boolean first = shownMinute.length() == 0;
         shownMinute = key;
         ArrayList<Quote> list = quotes.get(key);
-        quote = list == null ? fallback(hour, minute) : list.get(random.nextInt(list.size()));
+        ArrayList<Integer> candidates = new ArrayList<Integer>();
+        boolean sfwOnly = night && flag("night_skip_nsfw");
+        for (int i = 0; list != null && i < list.size(); i++) {
+            if (!(sfwOnly && list.get(i).nsfw)) {
+                candidates.add(i);
+            }
+        }
+        quote = candidates.isEmpty() ? fallback(hour, minute) : list.get(choose(key, candidates));
         cover = null;
         if (quote.cover.length() > 0) {
             try {
@@ -281,7 +422,7 @@ public class ClockActivity extends Activity {
                 cover = null;
             }
         }
-        if (option("flash") && minute == 0 && !first) {
+        if (option("flash") && minute == 0 && !first && (!night || flag("night_flash"))) {
             // An e-ink panel builds up ghosting; a black frame, then the page, clears it.
             flashing = true;
             view.invalidate();
@@ -429,6 +570,39 @@ public class ClockActivity extends Activity {
         }
     }
 
+    /** Indents the first lines of the quote and draws a large initial letter beside them. */
+    private static final class DropCapSpan implements LeadingMarginSpan.LeadingMarginSpan2 {
+        private final String letter;
+        private final TextPaint paint;
+        private final int margin;
+        private final int offset;
+
+        DropCapSpan(String letter, TextPaint paint, int margin, int offset) {
+            this.letter = letter;
+            this.paint = paint;
+            this.margin = margin;
+            this.offset = offset;
+        }
+
+        @Override
+        public int getLeadingMarginLineCount() {
+            return DROP_CAP_LINES;
+        }
+
+        @Override
+        public int getLeadingMargin(boolean first) {
+            return first ? margin : 0;
+        }
+
+        @Override
+        public void drawLeadingMargin(Canvas canvas, Paint p, int x, int dir, int top, int baseline,
+                int bottom, CharSequence text, int start, int end, boolean first, Layout layout) {
+            if (start == 0 && layout.getLineCount() >= DROP_CAP_LINES) {
+                canvas.drawText(letter, x + offset, layout.getLineBaseline(DROP_CAP_LINES - 1), paint);
+            }
+        }
+    }
+
     private final class ClockView extends View {
         private final Paint bitmapPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
 
@@ -449,6 +623,72 @@ public class ClockActivity extends Activity {
             return new StaticLayout(text, paint, Math.max(1, width), align, 1.0f, paint.getTextSize() * 0.12f, false);
         }
 
+        /**
+         * Lays the quote out at one font size. `hang` is how far an opening quotation
+         * mark at the start of a paragraph sticks out to the left; the layout is that
+         * much wider and is drawn that much further left, so the letters line up.
+         */
+        private StaticLayout quoteLayout(float size, int ink, int boxWidth, int hang, boolean dropCap) {
+            TextPaint paint = paint(size, ink);
+            String body = dropCap ? quote.text.substring(1) : quote.text;
+            SpannableStringBuilder text = new SpannableStringBuilder(body);
+            int at = indexOfIgnoreCase(body, quote.timeText);
+            if (at >= 0) {
+                text.setSpan(new FontSpan(bold), at, at + quote.timeText.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            int firstEnd = body.indexOf('\n') < 0 ? body.length() : body.indexOf('\n') + 1;
+            if (hang > 0) {
+                int start = 0;
+                while (start < body.length()) {
+                    int next = body.indexOf('\n', start);
+                    int end = next < 0 ? body.length() : next + 1;
+                    boolean hangs = OPENING_MARKS.indexOf(body.charAt(start)) >= 0;
+                    int mark = hangs ? Math.min(hang, Math.round(paint.measureText(body, start, start + 1))) : 0;
+                    text.setSpan(new LeadingMarginSpan.Standard(hang - mark, hang), start, end,
+                            Spanned.SPAN_PARAGRAPH);
+                    start = end;
+                }
+            }
+            if (dropCap) {
+                Paint.FontMetrics metrics = paint.getFontMetrics();
+                float lineHeight = metrics.descent - metrics.ascent + size * 0.12f;
+                Rect bounds = new Rect();
+                paint.getTextBounds("H", 0, 1, bounds);
+                float capHeight = Math.max(1, bounds.height());
+                TextPaint big = paint(size * ((DROP_CAP_LINES - 1) * lineHeight + capHeight) / capHeight, ink);
+                String letter = quote.text.substring(0, 1);
+                int margin = Math.round(big.measureText(letter) + size * 0.18f);
+                text.setSpan(new DropCapSpan(letter, big, margin, 0), 0, firstEnd, Spanned.SPAN_PARAGRAPH);
+            }
+            return layout(text, paint, boxWidth + hang, Layout.Alignment.ALIGN_NORMAL);
+        }
+
+        /** Largest font size at which the quote fits the box; null if a drop cap does not suit it. */
+        private StaticLayout fit(int ink, float scale, int boxWidth, int boxHeight, int hang, boolean dropCap) {
+            int low = Math.round(18 * scale * em), high = Math.round(64 * scale * em);
+            StaticLayout best = null;
+            while (low <= high) {
+                int size = (low + high) / 2;
+                StaticLayout attempt = quoteLayout(size, ink, boxWidth, hang, dropCap);
+                if (attempt.getHeight() <= boxHeight) {
+                    best = attempt;
+                    low = size + 1;
+                } else {
+                    high = size - 1;
+                }
+            }
+            if (dropCap) {
+                // A big initial needs a first paragraph at least as tall as it is.
+                int first = quote.text.indexOf('\n') < 0 ? quote.text.length() - 1 : quote.text.indexOf('\n');
+                if (best == null || best.getLineForOffset(Math.max(0, first - 1)) < DROP_CAP_LINES) {
+                    return null;
+                }
+            } else if (best == null) {
+                best = quoteLayout(Math.round(18 * scale * em), ink, boxWidth, hang, false);
+            }
+            return best;
+        }
+
         @Override
         protected void onDraw(Canvas canvas) {
             boolean dark = option("dark");
@@ -466,7 +706,7 @@ public class ClockActivity extends Activity {
             int boxWidth = width - 2 * margin;
 
             if (quote == null) {
-                TextPaint paint = paint(28 * scale, ink);
+                TextPaint paint = paint(28 * scale * em, ink);
                 StaticLayout loading = layout("Opening the books…", paint, boxWidth, Layout.Alignment.ALIGN_CENTER);
                 canvas.save();
                 canvas.translate(margin, (height - loading.getHeight()) / 2f);
@@ -476,12 +716,22 @@ public class ClockActivity extends Activity {
             }
 
             int bottom = height - margin;
-            TextPaint small = paint(21 * scale, ink);
+            float smallSize = 21 * scale * em;
+            TextPaint small = paint(smallSize, ink);
             int footerBlock = 0;
             float footerWidth = 0;
-            String footer = System.currentTimeMillis() - weatherAt < WEATHER_STALE_MS ? weather : null;
+            // Bottom-left line: the weather, taking turns with any literary date for today.
+            CharSequence footer = System.currentTimeMillis() - weatherAt < WEATHER_STALE_MS ? weather : null;
+            Calendar now = Calendar.getInstance();
+            ArrayList<String> today = dates.get(String.format(Locale.US, "%02d-%02d",
+                    now.get(Calendar.MONTH) + 1, now.get(Calendar.DAY_OF_MONTH)));
+            int minute = now.get(Calendar.MINUTE);
+            if (today != null && !today.isEmpty() && (footer == null || minute % 2 == 1)) {
+                footer = today.get((minute / 2) % today.size());
+            }
             if (footer != null) {
-                footerWidth = small.measureText(footer);
+                footer = TextUtils.ellipsize(footer, small, boxWidth * 0.5f, TextUtils.TruncateAt.END);
+                footerWidth = small.measureText(footer, 0, footer.length());
                 StaticLayout line = layout(footer, small, boxWidth, Layout.Alignment.ALIGN_NORMAL);
                 footerBlock = line.getHeight();
                 canvas.save();
@@ -489,7 +739,8 @@ public class ClockActivity extends Activity {
                 line.draw(canvas);
                 canvas.restore();
             }
-            if (quote.title.length() > 0 || quote.author.length() > 0) {
+            boolean credited = quote.title.length() > 0 || quote.author.length() > 0;
+            if (credited) {
                 SpannableStringBuilder credit = new SpannableStringBuilder("— ");
                 int start = credit.length();
                 credit.append(quote.title);
@@ -509,11 +760,31 @@ public class ClockActivity extends Activity {
                 footerBlock = Math.max(footerBlock, block.getHeight());
             }
             if (footerBlock > 0) {
-                bottom -= footerBlock + Math.round(21 * scale * 0.9f);
+                int gap = Math.round(smallSize * 0.9f);
+                if (credited && flag("ornament")) {
+                    // A short rule with a diamond, like the one closing a chapter.
+                    gap = Math.round(smallSize * 1.5f);
+                    float y = bottom - footerBlock - gap / 2f, centre = width / 2f;
+                    float half = 34 * scale, radius = Math.max(2f, 3 * scale), space = 4 * scale;
+                    Paint rule = new Paint(Paint.ANTI_ALIAS_FLAG);
+                    rule.setColor(ink);
+                    rule.setStrokeWidth(Math.max(1f, scale));
+                    canvas.drawLine(centre - half, y, centre - radius - space, y, rule);
+                    canvas.drawLine(centre + radius + space, y, centre + half, y, rule);
+                    Path diamond = new Path();
+                    diamond.moveTo(centre, y - radius);
+                    diamond.lineTo(centre + radius, y);
+                    diamond.lineTo(centre, y + radius);
+                    diamond.lineTo(centre - radius, y);
+                    diamond.close();
+                    canvas.drawPath(diamond, rule);
+                }
+                bottom -= footerBlock + gap;
             }
 
             int boxHeight = bottom - margin;
             int left = margin;
+            float room = margin; // space to the left of the text that a hanging mark may use
             if (cover != null) {
                 float coverHeight = Math.min(240 * scale, boxHeight);
                 float coverWidth = coverHeight * cover.getWidth() / cover.getHeight();
@@ -533,28 +804,27 @@ public class ClockActivity extends Activity {
                 int used = where.width() + Math.round(28 * scale);
                 left += used;
                 boxWidth -= used;
+                room = 28 * scale;
             }
 
-            SpannableStringBuilder text = new SpannableStringBuilder(quote.text);
-            int at = indexOfIgnoreCase(quote.text, quote.timeText);
-            if (at >= 0) {
-                text.setSpan(new FontSpan(bold), at, at + quote.timeText.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            }
-            // Largest font size whose wrapped text fits the box.
-            int low = Math.round(18 * scale), high = Math.round(64 * scale);
-            StaticLayout best = layout(text, paint(low, ink), boxWidth, Layout.Alignment.ALIGN_NORMAL);
-            while (low <= high) {
-                int size = (low + high) / 2;
-                StaticLayout attempt = layout(text, paint(size, ink), boxWidth, Layout.Alignment.ALIGN_NORMAL);
-                if (attempt.getHeight() <= boxHeight) {
-                    best = attempt;
-                    low = size + 1;
-                } else {
-                    high = size - 1;
+            int hang = 0;
+            if (flag("hanging_quotes")) {
+                for (String paragraph : quote.text.split("\n")) {
+                    if (paragraph.length() > 0 && OPENING_MARKS.indexOf(paragraph.charAt(0)) >= 0) {
+                        hang = Math.round(room * 0.6f);
+                    }
                 }
             }
+            String text = quote.text;
+            boolean dropCap = flag("drop_cap") && text.length() > 1
+                    && Character.isUpperCase(text.charAt(0))
+                    && indexOfIgnoreCase(text, quote.timeText) != 0;
+            StaticLayout best = dropCap ? fit(ink, scale, boxWidth, boxHeight, hang, true) : null;
+            if (best == null) {
+                best = fit(ink, scale, boxWidth, boxHeight, hang, false);
+            }
             canvas.save();
-            canvas.translate(left, margin + Math.max(0, (boxHeight - best.getHeight()) / 2f));
+            canvas.translate(left - hang, margin + Math.max(0, (boxHeight - best.getHeight()) / 2f));
             best.draw(canvas);
             canvas.restore();
         }
