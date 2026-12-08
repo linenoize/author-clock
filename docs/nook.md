@@ -5,8 +5,8 @@ covers and the fonts inside it, and only uses Wi-Fi for the weather. It starts
 by itself when the Nook boots and keeps the screen on, so leave the Nook
 plugged in.
 
-> Status: the app builds and its contents are checked, but it has **not yet
-> been run on a real Nook**. Expect a round of fixes on first install.
+> Status: tested on a real GlowLight Plus 7.8" (BNRV700, Android 4.4.2). The
+> Nook Tablet path has not been tried on a device.
 
 ## Build the app (on the PC)
 
@@ -17,8 +17,9 @@ Needs Docker Desktop running. Run the cover download first
 .\build-apk.ps1
 ```
 
-The result is `android\build\author-clock.apk`. It takes the town for the
-weather, the units and the NSFW setting from `config.toml`; rebuild after
+The result is `android\build\author-clock.apk`. It takes its settings from
+`config.toml`: the town for the weather, units, NSFW, typeface, drop cap,
+night hours, literary dates and no-repeats. Rebuild and reinstall after
 changing them. The first build downloads about 1 GB of build tools.
 
 ## Nook GlowLight Plus 7.8" (model BNRV700, e-ink)
@@ -56,6 +57,12 @@ Things to know:
   lets you choose the clock as the home screen. Some of these Nooks are
   reported to hang at boot when the home screen is replaced without root, so
   this is off unless you turn it on. Undo with `pm disable`.
+- **Trying a time.** To see the quote for a given minute, and optionally a
+  drop cap, without waiting:
+  `adb shell am start -n org.authorclock/.ClockActivity --es time 07:00 --ez drop_cap true`.
+  The real time returns at the next minute.
+- **Hanging quotation marks** apply at the start of a paragraph on the Nook
+  (the Pi and laptop also hang them at the start of any line).
 - To remove the app: `adb uninstall org.authorclock`.
 
 ## Nook Tablet (model BNTV250, 7" colour LCD)
