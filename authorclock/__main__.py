@@ -13,6 +13,7 @@ from . import __version__
 from .clock import Clock
 from .config import load_config
 from .covers import download_all, load_cover
+from .history import History
 from .quotes import QuoteBook
 from .render import render_quote
 from .weather import Weather
@@ -54,6 +55,11 @@ def main(argv: list[str] | None = None) -> int:
     covers.add_argument("--limit", type=int, help="only try this many books (for a quick test)")
     covers.add_argument("--retry-missing", action="store_true",
                         help="look again for books that had no cover last time")
+    covers.add_argument("--upgrade", action="store_true",
+                        help="fetch stored covers again at the larger, sharper size")
+
+    commands.add_parser(
+        "dates", help="look up the authors' birthdays on Wikidata (run on a PC, not the Pi)")
 
     args = parser.parse_args(argv)
     command = args.command or "run"
@@ -78,8 +84,16 @@ def main(argv: list[str] | None = None) -> int:
 
     if command == "covers":
         stats = download_all(QuoteBook(allow_nsfw=True).books(), limit=args.limit,
-                             retry_missing=args.retry_missing)
+                             retry_missing=args.retry_missing, upgrade=args.upgrade)
         print(f"covers: {stats}")
+        return 0
+
+    if command == "dates":
+        from . import dates
+
+        authors = sorted({author for _, author in QuoteBook(allow_nsfw=True).books() if author})
+        count = dates.write_birthdays(dates.find_birthdays(authors))
+        print(f"dates: {count} birthdays for {len(authors)} authors -> {dates.DATES_FILE}")
         return 0
 
     if command == "preview":
@@ -110,7 +124,8 @@ def main(argv: list[str] | None = None) -> int:
                                   cover_for(quote)))
         return 0
 
-    clock = Clock(config, display, quotes, weather if weather.enabled else None)
+    history = History("history.json") if config["quotes"]["no_repeats"] else None
+    clock = Clock(config, display, quotes, weather if weather.enabled else None, history)
     for signum in (signal.SIGINT, signal.SIGTERM):
         signal.signal(signum, lambda *_: clock.stop.set())
     logging.getLogger(__name__).info("author clock %s: %d quotes loaded", __version__, len(quotes))

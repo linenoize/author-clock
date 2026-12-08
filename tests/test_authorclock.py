@@ -62,8 +62,8 @@ def test_sample_of_quotes_renders_inside_the_panel(book):
         image = render_quote(book.pick(hhmm, rng), SIZE, LAYOUT)
         assert image.size == SIZE and image.mode == "1"
         left, top, right, bottom = ink_box(image)
-        # Glyphs may overhang the margin by a few pixels but never reach the edge.
-        assert left >= 20 and top >= 20 and right <= SIZE[0] - 20 and bottom <= SIZE[1] - 20
+        # Glyphs (and hanging quotation marks) may overhang the margin but never reach the edge.
+        assert left >= 12 and top >= 20 and right <= SIZE[0] - 20 and bottom <= SIZE[1] - 20
 
 
 def test_overlong_quote_is_truncated_not_clipped():
@@ -287,7 +287,7 @@ def test_cover_search_prefers_matching_author_and_remembers_misses(tmp_path, mon
 
     monkeypatch.setattr(covers, "PAUSE", 0)
     jpeg = io.BytesIO()
-    Image.new("RGB", (180, 270), (200, 30, 30)).save(jpeg, "JPEG")
+    Image.new("RGB", (800, 1200), (200, 30, 30)).save(jpeg, "JPEG")
     calls = []
 
     def fake_get(url, params=None):
@@ -298,7 +298,7 @@ def test_cover_search_prefers_matching_author_and_remembers_misses(tmp_path, mon
                     {"cover_i": 1, "author_name": ["Somebody Else"]},
                     {"cover_i": 2, "author_name": ["Frank Herbert"]}]}).encode()
             return b'{"docs": []}'
-        assert url.endswith("/2-M.jpg")
+        assert url.endswith("/2-L.jpg")
         return jpeg.getvalue()
 
     monkeypatch.setattr(covers, "_get", fake_get)
@@ -308,6 +308,41 @@ def test_cover_search_prefers_matching_author_and_remembers_misses(tmp_path, mon
     calls.clear()
     assert covers.download_all(books, tmp_path) == {"already": 1, "found": 0, "missing": 1, "errors": 0}
     assert calls == []  # nothing re-fetched on a second run
+    # Already fetched at the large size, so an upgrade has nothing to do either.
+    assert covers.download_all(books, tmp_path, upgrade=True)["already"] == 1
+    assert calls == []
+
+
+def test_cover_upgrade_replaces_old_small_covers(tmp_path, monkeypatch):
+    import io
+    import json
+
+    from PIL import Image
+
+    from authorclock import covers
+
+    monkeypatch.setattr(covers, "PAUSE", 0)
+    old = covers.cover_path("Dune", "Frank Herbert", tmp_path)
+    Image.new("L", (213, 320), 90).save(old, "JPEG")
+    kept = covers.cover_path("Emma", "Jane Austen", tmp_path)
+    Image.new("L", (213, 320), 90).save(kept, "JPEG")
+
+    def fake_get(url, params=None):
+        if "search.json" in url:
+            found = [{"cover_i": 7, "author_name": [params.get("author", "")]}]
+            return json.dumps({"docs": found if params.get("title") == "Dune" else []}).encode()
+        if url.endswith("-L.jpg"):  # no large picture: fall back to the medium one
+            raise covers.urllib.error.HTTPError(url, 404, "Not Found", None, None)
+        jpeg = io.BytesIO()
+        Image.new("RGB", (300, 450), (10, 10, 10)).save(jpeg, "JPEG")
+        return jpeg.getvalue()
+
+    monkeypatch.setattr(covers, "_get", fake_get)
+    books = [("Dune", "Frank Herbert"), ("Emma", "Jane Austen")]
+    stats = covers.download_all(books, tmp_path, upgrade=True)
+    assert stats == {"already": 1, "found": 1, "missing": 0, "errors": 0}
+    assert covers.load_cover("Dune", "Frank Herbert", tmp_path).height == 450  # not enlarged
+    assert covers.load_cover("Emma", "Jane Austen", tmp_path).height == 320  # old one kept
 
 
 def test_cover_never_squeezes_text_out_of_the_panel(book):
@@ -359,3 +394,201 @@ def test_framebuffer_display_writes_native_pixels(tmp_path, bits, stride, pixel)
     assert data[stride:stride + len(pixel)] == pixel  # second row starts at the stride
     display.clear()
     assert device.read_bytes() == bytes(stride * 48)
+
+
+# --- typography, literary dates, night mode, no repeats ---
+
+@pytest.mark.parametrize("typeface", ["baskerville", "garamond", "caslon"])
+@pytest.mark.parametrize("drop_cap", [False, True])
+def test_every_typeface_keeps_quotes_inside_the_panel(typeface, drop_cap):
+    from PIL import Image
+
+    everything = QuoteBook(allow_nsfw=True)
+    layout = dict(LAYOUT, typeface=typeface, drop_cap=drop_cap)
+    cover = Image.new("L", (200, 300), 90)
+    rng = random.Random(7)
+    minutes = [f"{h:02d}:{m:02d}" for h in range(24) for m in range(60)]
+    for hhmm in rng.sample(minutes, 40):
+        quote = everything.pick(hhmm, rng)
+        image = render_quote(quote, SIZE, layout, "56° Clear · H 63° L 39°", cover)
+        left, top, right, bottom = ink_box(image)
+        assert left >= 12 and top >= 20 and right <= SIZE[0] - 20 and bottom <= SIZE[1] - 20
+
+
+def test_unknown_typeface_is_rejected(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text('[layout]\ntypeface = "comic sans"\n')
+    with pytest.raises(ValueError):
+        load_config(path)
+
+
+def test_opening_quotation_mark_hangs_in_the_margin():
+    quote = Quote("07:00", "seven", "“Seven,” she said, and that was all.", "T", "A")
+    hung = ink_box(render_quote(quote, SIZE, dict(LAYOUT, hanging_quotes=True)))
+    flush = ink_box(render_quote(quote, SIZE, dict(LAYOUT, hanging_quotes=False)))
+    assert hung[0] < flush[0]
+
+
+def test_drop_cap_only_on_quotes_that_suit_it():
+    from authorclock.render import _drop_letter
+
+    def letter(text, time_text="noon"):
+        quote = Quote("12:00", time_text, text, "T", "A")
+        return _drop_letter(quote, _quote_spans(quote))
+
+    assert letter("It was noon when they came.") == "I"
+    assert letter("“It was noon,” he said.") is None  # starts with punctuation
+    assert letter("Noon struck.", "Noon") is None  # the bold time phrase comes first
+    # Too short to wrap around a big initial: drawn exactly as without one.
+    short = Quote("12:00", "noon", "At noon.", "T", "A")
+    assert (render_quote(short, SIZE, dict(LAYOUT, drop_cap=True)).tobytes()
+            == render_quote(short, SIZE, dict(LAYOUT, drop_cap=False)).tobytes())
+
+
+def test_long_footer_is_cut_to_half_the_width():
+    quote = Quote("12:00", "noon", "At noon.", "A Title", "An Author")
+    footer = "An extremely long literary date line that could never fit in its corner at all"
+    image = render_quote(quote, SIZE, LAYOUT, footer)
+    bottom_strip = ink_box(image.crop((0, 420, 430, 480)))
+    assert bottom_strip is not None and bottom_strip[2] <= 36 + (800 - 72) * 0.5 + 6
+
+
+def test_literary_dates_file_and_lookup(tmp_path):
+    import datetime as dt
+
+    from authorclock import dates
+
+    assert any("Bloomsday" in line for line in dates.lines_for(dt.date(2027, 6, 16)))
+    path = tmp_path / "dates.csv"
+    path.write_text("# mine\n03-04|My own day\n\n" + dates.MARKER + "\n01-01|Old Name, born 1900\n",
+                    encoding="utf-8")
+    assert dates.write_birthdays({"Jane Austen": (1775, 12, 16)}, path) == 1
+    assert dates.lines_for(dt.date(2027, 3, 4), path) == ["My own day"]  # hand-written part kept
+    assert dates.lines_for(dt.date(2027, 12, 16), path) == ["Jane Austen, born 1775"]
+    assert dates.lines_for(dt.date(2027, 1, 1), path) == []  # generated part replaced
+
+
+def test_birthday_lookup_skips_ambiguous_names(monkeypatch):
+    from authorclock import dates
+
+    def row(name, item, date, links):
+        return {"name": {"value": name}, "item": {"value": item},
+                "date": {"value": date}, "links": {"value": str(links)}}
+
+    monkeypatch.setattr(dates.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(dates, "_query", lambda names: [
+        row("Jane Austen", "Q1", "1775-12-16T00:00:00Z", 200),
+        row("Jane Austen", "Q2", "1950-01-01T00:00:00Z", 3),   # far less known: ignored
+        row("John Smith", "Q3", "1900-02-02T00:00:00Z", 20),
+        row("John Smith", "Q4", "1910-03-03T00:00:00Z", 15),   # too close to call
+    ])
+    assert dates.find_birthdays(["Jane Austen", "John Smith"]) == {"Jane Austen": (1775, 12, 16)}
+
+
+def night_clock(book, **night):
+    config = load_config(None)
+    config["night"].update({"start": "22:00", "end": "07:00", **night})
+    return Clock(config, RecordingDisplay([], 1), book)
+
+
+def test_night_window_runs_past_midnight(book):
+    clock = night_clock(book)
+    assert clock._is_night(datetime(2026, 1, 1, 22, 0))
+    assert clock._is_night(datetime(2026, 1, 1, 3, 30))
+    assert not clock._is_night(datetime(2026, 1, 1, 7, 0))
+    assert not clock._is_night(datetime(2026, 1, 1, 21, 59))
+    assert not night_clock(book, start="", end="")._is_night(datetime(2026, 1, 1, 3, 0))
+    daytime = night_clock(book, start="13:00", end="15:00")
+    assert daytime._is_night(datetime(2026, 1, 1, 14, 0))
+    assert not daytime._is_night(datetime(2026, 1, 1, 15, 0))
+
+
+def test_night_slows_the_clock_and_stops_the_flash(book):
+    clock = night_clock(book, refresh_minutes=5)
+    assert clock._next_target(datetime(2026, 1, 1, 12, 0)) == datetime(2026, 1, 1, 12, 1)
+    assert clock._next_target(datetime(2026, 1, 1, 23, 1)) == datetime(2026, 1, 1, 23, 5)
+    assert clock._next_target(datetime(2026, 1, 1, 23, 55)) == datetime(2026, 1, 2, 0, 0)
+    assert clock._next_target(datetime(2026, 1, 1, 21, 59)) == datetime(2026, 1, 1, 22, 0)
+    # The night ends off the 5-minute grid: resume at once rather than overshoot.
+    odd = night_clock(book, end="06:58", refresh_minutes=5)
+    assert odd._next_target(datetime(2026, 1, 1, 6, 55)) == datetime(2026, 1, 1, 6, 58)
+    assert not clock._is_full_refresh(datetime(2026, 1, 1, 23, 0))
+    assert clock._is_full_refresh(datetime(2026, 1, 1, 7, 0))
+    assert night_clock(book, full_refresh=True)._is_full_refresh(datetime(2026, 1, 1, 23, 0))
+
+
+def test_night_config_is_validated(tmp_path):
+    path = tmp_path / "config.toml"
+    for body in ('start = "22:00"\nend = ""', 'start = "25:00"\nend = "07:00"',
+                 'start = "22:00"\nend = "07:00"\nrefresh_minutes = 0'):
+        path.write_text("[night]\n" + body + "\n")
+        with pytest.raises(ValueError):
+            load_config(path)
+
+
+def test_sfw_only_picks_never_return_nsfw():
+    everything = QuoteBook(allow_nsfw=True)
+    rng = random.Random(3)
+    risky = [f"{h:02d}:{m:02d}" for h in range(24) for m in range(60)
+             if any(q.nsfw for q in everything.for_minute(f"{h:02d}:{m:02d}"))]
+    assert risky
+    for hhmm in risky:
+        for _ in range(5):
+            quote = everything.pick(hhmm, rng, sfw_only=True)
+            assert not quote.nsfw and quote.time == hhmm
+
+
+def test_history_makes_quotes_take_turns_and_survives_restarts(tmp_path):
+    from authorclock.history import History
+
+    everything = QuoteBook(allow_nsfw=True)
+    hhmm = max((f"{h:02d}:{m:02d}" for h in range(24) for m in range(60)),
+               key=lambda minute: len(everything.for_minute(minute)))
+    count = len({q.text for q in everything.for_minute(hhmm)})
+    assert count >= 3
+    path = tmp_path / "history.json"
+    rng = random.Random(5)
+    history = History(path)
+    first_round = [everything.pick(hhmm, rng, history=history).text for _ in range(count - 1)]
+    history.save()
+    last = everything.pick(hhmm, rng, history=History(path)).text  # after a "restart"
+    assert len(set(first_round + [last])) == count  # every quote shown once before any repeat
+    # A new round never starts with the quote just shown.
+    full = History()
+    keys = ["a", "b", "c"]
+    shown = [full.choose("00:00", keys, rng) for _ in range(30)]
+    assert all(shown[i] != shown[i + 1] for i in range(29))
+    assert all(set(shown[i:i + 3]) == set(keys) for i in (0, 2, 4))
+
+
+def test_history_tolerates_a_damaged_or_unwritable_file(tmp_path):
+    from authorclock.history import History
+
+    path = tmp_path / "history.json"
+    path.write_text("{not json", encoding="utf-8")
+    history = History(path)
+    assert history.choose("12:00", ["a"]) == "a"  # a single quote simply repeats
+    assert history.choose("12:00", ["a"]) == "a"
+    History(tmp_path / "no-such-folder" / "history.json").save()  # nothing to save: no error
+    broken = History(tmp_path / "no-such-folder" / "history.json")
+    broken.choose("12:00", ["a", "b"])
+    broken.save()  # cannot write: logged, not raised
+
+
+def test_footer_takes_turns_between_weather_and_literary_dates(book, monkeypatch):
+    from authorclock import dates
+
+    class FakeWeather:
+        def summary(self):
+            return "56° Clear"
+
+    monkeypatch.setattr(dates, "lines_for", lambda day: ["Bloomsday"] if day.day == 16 else [])
+    config = load_config(None)
+    clock = Clock(config, RecordingDisplay([], 1), book, FakeWeather())
+    assert clock._footer(datetime(2026, 6, 16, 9, 0)) == "56° Clear"
+    assert clock._footer(datetime(2026, 6, 16, 9, 1)) == "Bloomsday"
+    assert clock._footer(datetime(2026, 6, 17, 9, 1)) == "56° Clear"
+    clock.weather = None
+    assert clock._footer(datetime(2026, 6, 16, 9, 0)) == "Bloomsday"
+    config["quotes"]["literary_dates"] = False
+    assert clock._footer(datetime(2026, 6, 16, 9, 0)) is None

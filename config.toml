@@ -33,6 +33,20 @@ clear_on_exit = true
 [quotes]
 # The collection marks some quotes as not safe for work; they are skipped unless true.
 allow_nsfw = true
+# Let a minute's quotes take turns, so the same one doesn't come up two days running.
+no_repeats = true
+# On authors' birthdays and bookish days (Bloomsday...), the bottom-left line
+# takes turns between the weather and e.g. "Virginia Woolf, born 1882".
+# The list is authorclock/data/literary_dates.csv; add your own dates there.
+literary_dates = true
+
+[night]
+# Quiet hours (24-hour "HH:MM"). Set both to "" to turn night mode off.
+start = "22:00"
+end = "07:00"
+skip_nsfw = true        # no NSFW quotes during the night
+refresh_minutes = 5     # change the quote this often at night (1 = every minute)
+full_refresh = false    # no flashing full refresh during the night
 
 [layout]
 margin = 36
@@ -43,6 +57,11 @@ attribution_font_size = 21
 # downloaded (see "Book covers" in the README).
 show_covers = true
 cover_height = 240
+# Typeface: "baskerville", "garamond" or "caslon".
+typeface = "baskerville"
+hanging_quotes = true   # opening quotation marks hang in the margin
+ornament = true         # a short rule between the quote and its credit
+drop_cap = false        # a large first letter on quotes long enough for one
 
 [weather]
 # Where the clock lives, e.g. "Portland, Maine". Shown as a small line at the

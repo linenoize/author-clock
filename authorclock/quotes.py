@@ -9,6 +9,8 @@ from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
+from .history import quote_key
+
 DATA_FILE = Path(__file__).parent / "data" / "litclock_annotated.csv"
 
 _BREAK = re.compile(r"<br\s*/?>", re.I)
@@ -90,8 +92,20 @@ class QuoteBook:
     def for_minute(self, hhmm: str) -> list[Quote]:
         return list(self._by_minute.get(hhmm, ()))
 
-    def pick(self, hhmm: str, rng: random.Random | None = None) -> Quote:
-        quotes = self._by_minute.get(hhmm)
+    def pick(self, hhmm: str, rng: random.Random | None = None, sfw_only: bool = False,
+             history=None) -> Quote:
+        """A quote for the minute.
+
+        `sfw_only` leaves out NSFW quotes (night mode). `history` (a
+        history.History) makes the minute's quotes take turns instead of
+        repeating at random.
+        """
+        quotes = self._by_minute.get(hhmm, [])
+        if sfw_only:
+            quotes = [quote for quote in quotes if not quote.nsfw]
         if not quotes:
             return fallback_quote(hhmm)
-        return (rng or random).choice(quotes)
+        if history is None:
+            return (rng or random).choice(quotes)
+        by_key = {quote_key(quote.text): quote for quote in quotes}
+        return by_key[history.choose(hhmm, sorted(by_key), rng)]

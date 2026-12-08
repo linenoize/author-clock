@@ -9,6 +9,8 @@ import threading
 import time
 from datetime import datetime, timedelta
 
+from . import dates
+from .config import parse_hhmm
 from .covers import load_cover
 from .quotes import QuoteBook
 from .render import render_message, render_quote
@@ -35,24 +37,55 @@ def _floor_minute(moment: datetime) -> datetime:
 
 
 class Clock:
-    def __init__(self, config: dict, display, quotes: QuoteBook, weather=None):
+    def __init__(self, config: dict, display, quotes: QuoteBook, weather=None, history=None):
         self.config = config
         self.weather = weather
         self.display = display
         self.quotes = quotes
+        self.history = history
         self.stop = threading.Event()
+        night = config["night"]
+        self._night = (parse_hhmm(night["start"]), parse_hhmm(night["end"]))
+
+    def _is_night(self, moment: datetime) -> bool:
+        start, end = self._night
+        if start is None or end is None or start == end:
+            return False
+        minute = moment.hour * 60 + moment.minute
+        if start < end:
+            return start <= minute < end
+        return minute >= start or minute < end  # the quiet hours run past midnight
+
+    def _footer(self, minute: datetime) -> str | None:
+        """Bottom-left line: the weather, taking turns with any literary date."""
+        weather = self.weather.summary() if self.weather else None
+        lines = dates.lines_for(minute.date()) if self.config["quotes"]["literary_dates"] else []
+        if lines and (weather is None or minute.minute % 2 == 1):
+            return lines[(minute.minute // 2) % len(lines)]
+        return weather
 
     def _render(self, minute: datetime):
-        quote = self.quotes.pick(minute.strftime("%H:%M"))
+        sfw_only = self._is_night(minute) and self.config["night"]["skip_nsfw"]
+        quote = self.quotes.pick(minute.strftime("%H:%M"), sfw_only=sfw_only, history=self.history)
         log.debug("%s  %s — %s", quote.time, quote.title, quote.author)
-        footer = self.weather.summary() if self.weather else None
         layout = self.config["layout"]
         cover = load_cover(quote.title, quote.author) if layout["show_covers"] else None
-        return render_quote(quote, self.display.size, layout, footer, cover)
+        return render_quote(quote, self.display.size, layout, self._footer(minute), cover)
 
     def _is_full_refresh(self, minute: datetime) -> bool:
+        if self._is_night(minute) and not self.config["night"]["full_refresh"]:
+            return False
         every = self.config["display"]["full_refresh_minutes"]
         return bool(every) and (minute.hour * 60 + minute.minute) % every == 0
+
+    def _next_target(self, after: datetime) -> datetime:
+        """The next minute to draw: the one after `after`, or at night the next
+        multiple of night.refresh_minutes (never running past the end of the night)."""
+        target = after + timedelta(minutes=1)
+        step = self.config["night"]["refresh_minutes"]
+        while step > 1 and self._is_night(target) and (target.hour * 60 + target.minute) % step:
+            target += timedelta(minutes=1)
+        return target
 
     def wait_for_time_sync(self) -> None:
         limit = self.config["time"]["wait_for_sync_seconds"]
@@ -96,11 +129,13 @@ class Clock:
                 image = self._render(target)
             self.display.show(image, full=first or self._is_full_refresh(target))
             first = False
-            target = _floor_minute(datetime.now() + lead) + timedelta(minutes=1)
+            target = self._next_target(_floor_minute(datetime.now() + lead))
 
     def shutdown(self) -> None:
         if self.weather:
             self.weather.stop()
+        if self.history:
+            self.history.save()
         if self.config["display"]["clear_on_exit"]:
             log.info("clearing display")
             self.display.clear()

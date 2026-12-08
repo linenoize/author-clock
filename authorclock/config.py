@@ -28,6 +28,19 @@ DEFAULTS: dict = {
     },
     "quotes": {
         "allow_nsfw": False,
+        # Let a minute's quotes take turns, so the same one does not come up
+        # two days running. Remembered in history.json where the clock runs.
+        "no_repeats": True,
+        # Bottom-left line on authors' birthdays and bookish days (Bloomsday...).
+        "literary_dates": True,
+    },
+    "night": {
+        # Quiet hours, as "HH:MM" (24-hour). Leave both empty to turn night mode off.
+        "start": "",
+        "end": "",
+        "skip_nsfw": True,  # no NSFW quotes at night
+        "refresh_minutes": 5,  # change the quote this often at night (1 = every minute)
+        "full_refresh": False,  # allow the flashing full refresh at night
     },
     "layout": {
         "margin": 36,
@@ -36,6 +49,11 @@ DEFAULTS: dict = {
         "attribution_font_size": 21,
         "cover_height": 240,
         "show_covers": True,  # book-cover thumbnail beside the quote, when one is stored
+        "typeface": "baskerville",  # or "garamond", "caslon"
+        # Opening quotation marks hang in the margin so the letters line up.
+        "hanging_quotes": True,
+        "ornament": True,  # a short rule between the quote and its credit
+        "drop_cap": False,  # a three-line initial letter, on quotes long enough for one
         # For LCD screens (the laptop variant): smooth greyscale text, and
         # white-on-black. Leave both off for e-paper.
         "antialias": False,
@@ -56,6 +74,16 @@ DEFAULTS: dict = {
         "wait_for_sync_seconds": 180,
     },
 }
+
+
+def parse_hhmm(value: str) -> int | None:
+    """ "HH:MM" -> minute of the day; "" -> None."""
+    if value == "":
+        return None
+    hour, _, minute = str(value).partition(":")
+    if not (hour.isdigit() and minute.isdigit() and int(hour) < 24 and int(minute) < 60):
+        raise ValueError(f"not a time of day (HH:MM): {value!r}")
+    return int(hour) * 60 + int(minute)
 
 
 def find_config_file() -> Path | None:
@@ -89,6 +117,13 @@ def load_config(path: str | os.PathLike | None = None) -> dict:
         raise ValueError("display.refresh must be full, fast or partial")
     if config["weather"]["units"] not in ("fahrenheit", "celsius"):
         raise ValueError("weather.units must be fahrenheit or celsius")
+    if config["layout"]["typeface"] not in ("baskerville", "garamond", "caslon"):
+        raise ValueError("layout.typeface must be baskerville, garamond or caslon")
+    night = config["night"]
+    if (parse_hhmm(night["start"]) is None) != (parse_hhmm(night["end"]) is None):
+        raise ValueError("night.start and night.end must both be set, or both be empty")
+    if not isinstance(night["refresh_minutes"], int) or not 1 <= night["refresh_minutes"] <= 60:
+        raise ValueError("night.refresh_minutes must be a whole number from 1 to 60")
     if config["display"]["rotate"] not in (0, 180):
         raise ValueError("display.rotate must be 0 or 180")
     return config
