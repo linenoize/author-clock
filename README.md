@@ -3,6 +3,20 @@
 A clock that tells the time with a quote from a book: every minute a Raspberry Pi
 Zero draws a passage that mentions the current time on a Waveshare 7.5" e-paper
 panel, with the time phrase in bold and the book and author underneath.
+The same clock also runs on a Nook e-reader and on an old laptop.
+
+![The clock on a Nook GlowLight Plus at 8:44, set in Garamond with a drop cap, the book's cover on the left and the weather at the bottom](mockups/nook-garamond-drop-cap.png)
+
+*On a Nook GlowLight Plus (a screenshot from the device). Below: the Pi's
+800×480 black-and-white e-paper version of a minute later, rendered with
+`authorclock preview`.*
+
+![The 8:44 quote from Borges as drawn for the 800×480 e-paper panel](mockups/pi-e-paper-render.png)
+
+Each minute's quote comes from a collection of about 3,600 passages. Around it:
+the book's cover when one has been downloaded, the weather, authors' birthdays,
+a choice of three typefaces, a drop cap, hanging quotation marks, and quiet
+hours at night.
 
 ## Hardware
 
@@ -118,7 +132,13 @@ like the Nook's.
 - **Laptop or old PC:** boots straight to the clock, full screen. See
   [docs/laptop.md](docs/laptop.md).
 - **Nook (GlowLight Plus 7.8", Nook Tablet):** an Android app built from the
-  same quotes, covers and settings. See [docs/nook.md](docs/nook.md).
+  same quotes, covers and settings. Being a touch screen, it can also change
+  them on the device: long-press the clock to switch typeface, drop cap,
+  hanging quotes, ornament, birthdays, quiet hours, no-repeats and the weather
+  town. See [docs/nook.md](docs/nook.md).
+
+The Pi's panel and the laptop have no touch screen, so there the settings stay
+in `config.toml`.
 
 ## Checking and troubleshooting
 

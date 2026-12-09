@@ -17,10 +17,13 @@ Needs Docker Desktop running. Run the cover download first
 .\build-apk.ps1
 ```
 
-The result is `android\build\author-clock.apk`. It takes its settings from
-`config.toml`: the town for the weather, units, NSFW, typeface, drop cap,
-night hours, literary dates and no-repeats. Rebuild and reinstall after
-changing them. The first build downloads about 1 GB of build tools.
+The result is `android\build\author-clock.apk`. It starts with the settings in
+`config.toml`: the town for the weather, units, typeface, drop cap, hanging
+quotes, ornament, night hours, literary dates and no-repeats. All of these can
+then be changed on the Nook itself (see "Options" below), so there is no need
+to rebuild for them. Only NSFW quotes and the night hours themselves (start,
+end, how often the quote changes) are fixed when the app is built. The first
+build downloads about 1 GB of build tools.
 
 ## Nook GlowLight Plus 7.8" (model BNRV700, e-ink)
 
@@ -45,10 +48,29 @@ has no app list, so to open it by hand use:
 adb shell am start -n org.authorclock/.ClockActivity
 ```
 
+### Options
+
+Long-press anywhere on the clock. Changes show as soon as you tap **OK** and are
+kept after a restart or an app update. Scroll the list for the rest.
+
+![The options on the Nook: Screen, Page and Quotes sections with check boxes and a typeface choice](../mockups/nook-options.png)
+
+| Section | Option |
+|---|---|
+| Screen | Portrait; white text on black (for LCD screens); the hourly flash |
+| Page | Typeface: Baskerville, Garamond or Caslon; large first letter (drop cap); quotation marks hanging in the margin; the small ornament above the book's name |
+| Quotes | No repeats; authors' birthdays and bookish days; quiet hours (shown with their times) |
+| Weather… | The town and Fahrenheit or Celsius (below) |
+
+A fresh install starts with the choices in `config.toml`. Once the options have
+been saved with **OK**, the Nook keeps its own choices, and a rebuilt app no
+longer changes them. Quiet hours turned off in `config.toml` can still be turned on here;
+they then run from 22:00 to 07:00.
+
 Things to know:
 
 - **Sideways by default.** The clock is drawn landscape, so stand the Nook on
-  its side. Long-press the screen for options: portrait, dark, hourly flash.
+  its side, or tick **Portrait** in the options.
 - **Weather town.** Long-press the screen, tap **Weather…**, and type a town
   and state (`Portland Maine`, `Portland ME`) or a ZIP code. The Nook looks it
   up over Wi-Fi and remembers it, also after a restart or an app update. The
@@ -68,7 +90,9 @@ Things to know:
 - **Trying a time.** To see the quote for a given minute, and optionally a
   drop cap, without waiting:
   `adb shell am start -n org.authorclock/.ClockActivity --es time 07:00 --ez drop_cap true`.
-  The real time returns at the next minute.
+  The real time returns at the next minute. Any on/off option works the same
+  way (`--ez night false`, `--ez literary_dates false`...) until the app
+  restarts or the options are saved.
 - **Hanging quotation marks** apply at the start of a paragraph on the Nook
   (the Pi and laptop also hang them at the start of any line).
 - To remove the app: `adb uninstall org.authorclock`.

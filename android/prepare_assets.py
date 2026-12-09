@@ -58,12 +58,12 @@ def main() -> None:
     (assets / "quotes.tsv").write_text("\n".join(rows) + "\n", encoding="utf-8", newline="\n")
     for path in covers:
         shutil.copy(path, assets / "covers" / path.name)
-    # Only the chosen typeface goes into the app, under fixed names.
-    prefix, font_scale = TYPEFACES[config["layout"]["typeface"]]
-    for style in ("Regular", "Bold", "Italic"):
-        shutil.copy(FONT_DIR / f"{prefix}-{style}.ttf", assets / "fonts" / f"{style}.ttf")
-    if config["quotes"]["literary_dates"]:
-        shutil.copy(DATES_FILE, assets / "dates.csv")
+    # Every typeface and the literary dates go in, so they can be switched on the device;
+    # config.toml only sets what the app starts with.
+    for prefix, _ in TYPEFACES.values():
+        for style in ("Regular", "Bold", "Italic"):
+            shutil.copy(FONT_DIR / f"{prefix}-{style}.ttf", assets / "fonts")
+    shutil.copy(DATES_FILE, assets / "dates.csv")
 
     def yes(value: bool) -> str:
         return "true" if value else "false"
@@ -78,18 +78,25 @@ def main() -> None:
         "dark": "false",
         "flash": "true",
         "portrait": "false",
-        "font_scale": font_scale,
+        "typeface": layout["typeface"],
+        "typefaces": ",".join(TYPEFACES),
         "hanging_quotes": yes(layout["hanging_quotes"]),
         "ornament": yes(layout["ornament"]),
         "drop_cap": yes(layout["drop_cap"]),
         "no_repeats": yes(config["quotes"]["no_repeats"]),
-        # Quiet hours as minutes of the day; empty = no night mode.
-        "night_start": "" if start is None else start,
-        "night_end": "" if end is None else end,
+        "literary_dates": yes(config["quotes"]["literary_dates"]),
+        # Quiet hours as minutes of the day. With night mode off in config.toml the
+        # usual 22:00-07:00 is packed but switched off, so it can be turned on later.
+        "night": yes(start is not None),
+        "night_start": parse_hhmm("22:00") if start is None else start,
+        "night_end": parse_hhmm("07:00") if end is None else end,
         "night_skip_nsfw": yes(night["skip_nsfw"]),
         "night_refresh_minutes": night["refresh_minutes"],
         "night_flash": yes(night["full_refresh"]),
     }
+    for name, (prefix, scale) in TYPEFACES.items():
+        settings[f"font_{name}"] = prefix
+        settings[f"font_scale_{name}"] = scale
     latitude, longitude = config["weather"]["latitude"], config["weather"]["longitude"]
     place = config["weather"]["location"]
     label = place

@@ -35,6 +35,9 @@ import android.view.WindowManager;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import org.json.JSONArray;
@@ -64,12 +67,27 @@ import java.util.Random;
 public class ClockActivity extends Activity {
     private static final String TAG = "AuthorClock";
     private static final long WEATHER_STALE_MS = 2 * 60 * 60 * 1000L;
-    private static final String[] OPTION_KEYS = {"dark", "flash", "portrait"};
-    private static final String[] OPTION_LABELS = {
-        "White text on black (LCD screens)",
-        "Flash the screen each hour (e-ink)",
-        "Portrait",
+    /** The on/off options in the long-press dialog, in the order shown, with a heading before some. */
+    private static final String[][] OPTIONS = {
+        {"#", "Screen"},
+        {"portrait", "Portrait"},
+        {"dark", "White text on black (LCD screens)"},
+        {"flash", "Flash the screen each hour (e-ink)"},
+        {"#", "Page"},
+        {"drop_cap", "Large first letter (drop cap)"},
+        {"hanging_quotes", "Quotation marks hang in the margin"},
+        {"ornament", "Small ornament above the book's name"},
+        {"#", "Quotes"},
+        {"no_repeats", "Don't repeat a quote until the others have had a turn"},
+        {"literary_dates", "Authors' birthdays and bookish days"},
+        {"night", "Quiet hours"},
     };
+    private static final HashMap<String, String> TYPEFACE_NAMES = new HashMap<String, String>();
+    static {
+        TYPEFACE_NAMES.put("baskerville", "Baskerville");
+        TYPEFACE_NAMES.put("garamond", "Garamond");
+        TYPEFACE_NAMES.put("caslon", "Caslon");
+    }
 
     private static final String OPENING_MARKS = "\u201c\u2018\"'";
     private static final int DROP_CAP_LINES = 3;
@@ -90,7 +108,10 @@ public class ClockActivity extends Activity {
     private final Random random = new Random();
     private final Handler handler = new Handler();
     private Properties settings = new Properties();
+    /** Options given over adb (--ez drop_cap true); they win until the app restarts. */
+    private final Properties overrides = new Properties();
     private SharedPreferences prefs;
+    private String loadedTypeface = "";
     private ClockView view;
     private Typeface regular, bold, italic;
 
@@ -131,10 +152,7 @@ public class ClockActivity extends Activity {
         }
         prefs = getPreferences(MODE_PRIVATE);
         history = getSharedPreferences("history", MODE_PRIVATE);
-        em = Float.parseFloat(settings.getProperty("font_scale", "1"));
-        regular = Typeface.createFromAsset(getAssets(), "fonts/Regular.ttf");
-        bold = Typeface.createFromAsset(getAssets(), "fonts/Bold.ttf");
-        italic = Typeface.createFromAsset(getAssets(), "fonts/Italic.ttf");
+        loadTypeface();
         applyOrientation();
         applyExtras(getIntent());
 
@@ -172,9 +190,9 @@ public class ClockActivity extends Activity {
         if (intent == null) {
             return;
         }
-        for (String key : new String[] {"drop_cap", "hanging_quotes", "ornament"}) {
-            if (intent.hasExtra(key)) {
-                settings.setProperty(key, String.valueOf(intent.getBooleanExtra(key, false)));
+        for (String[] option : OPTIONS) {
+            if (!option[0].equals("#") && intent.hasExtra(option[0])) {
+                overrides.setProperty(option[0], String.valueOf(intent.getBooleanExtra(option[0], false)));
             }
         }
         String time = intent.getStringExtra("time");
@@ -241,15 +259,94 @@ public class ClockActivity extends Activity {
     /** Quiet hours, from night_start to night_end (minutes of the day; may run past midnight). */
     private boolean isNight(int minuteOfDay) {
         int start = number("night_start", -1), end = number("night_end", -1);
-        if (start < 0 || end < 0 || start == end) {
+        if (!option("night") || start < 0 || end < 0 || start == end) {
             return false;
         }
         return start < end ? minuteOfDay >= start && minuteOfDay < end
                 : minuteOfDay >= start || minuteOfDay < end;
     }
 
+    /** An on/off option: from adb for now, else as set on the device, else as built from config.toml. */
     private boolean option(String key) {
-        return prefs.getBoolean(key, "true".equals(settings.getProperty(key, "false")));
+        String forced = overrides.getProperty(key);
+        if (forced != null) {
+            return "true".equals(forced);
+        }
+        return prefs.getBoolean(key, flag(key));
+    }
+
+    private String typefaceName() {
+        String name = prefs.getString("typeface", settings.getProperty("typeface", "baskerville"));
+        return settings.getProperty("font_" + name) == null ? "baskerville" : name;
+    }
+
+    /** Loads the chosen typeface's three styles (fonts/<Prefix>-Regular.ttf ...). */
+    private void loadTypeface() {
+        String name = typefaceName();
+        if (name.equals(loadedTypeface)) {
+            return;
+        }
+        String prefix = settings.getProperty("font_" + name, "LibreBaskerville");
+        try {
+            Typeface r = Typeface.createFromAsset(getAssets(), "fonts/" + prefix + "-Regular.ttf");
+            Typeface b = Typeface.createFromAsset(getAssets(), "fonts/" + prefix + "-Bold.ttf");
+            Typeface i = Typeface.createFromAsset(getAssets(), "fonts/" + prefix + "-Italic.ttf");
+            regular = r;
+            bold = b;
+            italic = i;
+            em = Float.parseFloat(settings.getProperty("font_scale_" + name, "1"));
+        } catch (RuntimeException e) {
+            Log.w(TAG, "typeface " + name + " missing", e);
+            if (regular == null) {
+                regular = Typeface.SERIF;
+                bold = Typeface.create(Typeface.SERIF, Typeface.BOLD);
+                italic = Typeface.create(Typeface.SERIF, Typeface.ITALIC);
+            }
+        }
+        loadedTypeface = name;
+    }
+
+    private static String clockTime(int minuteOfDay) {
+        return String.format(Locale.US, "%02d:%02d", minuteOfDay / 60, minuteOfDay % 60);
+    }
+
+    /** One button per packed typeface, each name set in its own letters. Tagged "typefaces". */
+    private RadioGroup typefaceChoice(Context themed) {
+        RadioGroup group = new RadioGroup(themed);
+        group.setTag("typefaces");
+        String current = typefaceName();
+        String[] names = settings.getProperty("typefaces", "baskerville").split(",");
+        for (int i = 0; i < names.length; i++) {
+            String prefix = settings.getProperty("font_" + names[i]);
+            if (prefix == null) {
+                continue;
+            }
+            RadioButton button = new RadioButton(themed);
+            button.setId(1000 + i);
+            button.setTag(names[i]);
+            String shown = TYPEFACE_NAMES.get(names[i]);
+            button.setText(shown == null ? names[i] : shown);
+            try {
+                button.setTypeface(Typeface.createFromAsset(getAssets(), "fonts/" + prefix + "-Regular.ttf"));
+                float scale = Float.parseFloat(settings.getProperty("font_scale_" + names[i], "1"));
+                button.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, button.getTextSize() * scale);
+            } catch (RuntimeException e) {
+                // keep the dialog's own font
+            }
+            group.addView(button);
+            if (names[i].equals(current)) {
+                group.check(button.getId());
+            }
+        }
+        return group;
+    }
+
+    private TextView heading(Context themed, String text, int pad) {
+        TextView view = new TextView(themed);
+        view.setText(text);
+        view.setTypeface(Typeface.DEFAULT_BOLD);
+        view.setPadding(0, pad, 0, pad / 4);
+        return view;
     }
 
     private void applyOrientation() {
@@ -259,27 +356,67 @@ public class ClockActivity extends Activity {
     }
 
     private void showOptions() {
-        final boolean[] values = new boolean[OPTION_KEYS.length];
-        for (int i = 0; i < values.length; i++) {
-            values[i] = option(OPTION_KEYS[i]);
+        int pad = (int) (12 * getResources().getDisplayMetrics().density);
+        AlertDialog.Builder builder = new AlertDialog.Builder(this);
+        Context themed = Build.VERSION.SDK_INT >= 11 ? builder.getContext() : this;
+        LinearLayout box = new LinearLayout(themed);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(2 * pad, 0, 2 * pad, pad);
+
+        final HashMap<String, CheckBox> boxes = new HashMap<String, CheckBox>();
+        for (String[] option : OPTIONS) {
+            if (option[0].equals("#")) {
+                box.addView(heading(themed, option[1], pad));
+                if (option[1].equals("Page")) {
+                    box.addView(typefaceChoice(themed));
+                }
+                continue;
+            }
+            String label = option[1];
+            if (option[0].equals("night")) {
+                label += ", " + clockTime(number("night_start", 22 * 60)) + " to "
+                        + clockTime(number("night_end", 7 * 60))
+                        + ": a new quote every " + number("night_refresh_minutes", 5) + " minutes";
+            }
+            CheckBox check = new CheckBox(themed);
+            check.setText(label);
+            check.setChecked(option(option[0]));
+            box.addView(check);
+            boxes.put(option[0], check);
         }
-        new AlertDialog.Builder(this)
-                .setTitle("Author Clock")
-                .setMultiChoiceItems(OPTION_LABELS, values, new DialogInterface.OnMultiChoiceClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which, boolean checked) {
-                        values[which] = checked;
-                    }
-                })
+        final RadioGroup typefaces = (RadioGroup) box.findViewWithTag("typefaces");
+        // Kept to about half the screen's height: on the Nook a taller list pushes the dialog's
+        // buttons off the screen, and its title under the status bar.
+        ScrollView scroll = new ScrollView(themed) {
+            @Override
+            protected void onMeasure(int widthSpec, int heightSpec) {
+                int most = Math.round(getResources().getDisplayMetrics().heightPixels * 0.5f);
+                if (MeasureSpec.getMode(heightSpec) != MeasureSpec.UNSPECIFIED) {
+                    most = Math.min(most, MeasureSpec.getSize(heightSpec));
+                }
+                super.onMeasure(widthSpec, MeasureSpec.makeMeasureSpec(most, MeasureSpec.AT_MOST));
+            }
+        };
+        scroll.addView(box);
+
+        builder.setTitle("Author Clock")
+                .setView(scroll)
                 .setPositiveButton("OK", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
                         SharedPreferences.Editor editor = prefs.edit();
-                        for (int i = 0; i < values.length; i++) {
-                            editor.putBoolean(OPTION_KEYS[i], values[i]);
+                        for (String key : boxes.keySet()) {
+                            editor.putBoolean(key, boxes.get(key).isChecked());
+                            overrides.remove(key);
+                        }
+                        View picked = typefaces.findViewById(typefaces.getCheckedRadioButtonId());
+                        if (picked != null) {
+                            editor.putString("typeface", (String) picked.getTag());
                         }
                         editor.commit();
+                        loadTypeface();
                         applyOrientation();
+                        update(); // quiet hours may change which quote is due
                         view.invalidate();
                     }
                 })
@@ -563,7 +700,7 @@ public class ClockActivity extends Activity {
      * a quote is not shown again at its minute until the others have had a turn.
      */
     private int choose(String minuteKey, ArrayList<Integer> candidates) {
-        if (!flag("no_repeats")) {
+        if (!option("no_repeats")) {
             return candidates.get(random.nextInt(candidates.size()));
         }
         ArrayList<Integer> seen = new ArrayList<Integer>();
@@ -965,7 +1102,8 @@ public class ClockActivity extends Activity {
             ArrayList<String> today = dates.get(String.format(Locale.US, "%02d-%02d",
                     now.get(Calendar.MONTH) + 1, now.get(Calendar.DAY_OF_MONTH)));
             int minute = now.get(Calendar.MINUTE);
-            if (today != null && !today.isEmpty() && (footer == null || minute % 2 == 1)) {
+            if (option("literary_dates") && today != null && !today.isEmpty()
+                    && (footer == null || minute % 2 == 1)) {
                 footer = today.get((minute / 2) % today.size());
             }
             if (footer != null) {
@@ -1000,7 +1138,7 @@ public class ClockActivity extends Activity {
             }
             if (footerBlock > 0) {
                 int gap = Math.round(smallSize * 0.9f);
-                if (credited && flag("ornament")) {
+                if (credited && option("ornament")) {
                     // A short rule with a diamond, like the one closing a chapter.
                     gap = Math.round(smallSize * 1.5f);
                     float y = bottom - footerBlock - gap / 2f, centre = width / 2f;
@@ -1047,7 +1185,7 @@ public class ClockActivity extends Activity {
             }
 
             int hang = 0;
-            if (flag("hanging_quotes")) {
+            if (option("hanging_quotes")) {
                 for (String paragraph : quote.text.split("\n")) {
                     if (paragraph.length() > 0 && OPENING_MARKS.indexOf(paragraph.charAt(0)) >= 0) {
                         hang = Math.round(room * 0.6f);
@@ -1055,7 +1193,7 @@ public class ClockActivity extends Activity {
                 }
             }
             String text = quote.text;
-            boolean dropCap = flag("drop_cap") && text.length() > 1
+            boolean dropCap = option("drop_cap") && text.length() > 1
                     && Character.isUpperCase(text.charAt(0))
                     && indexOfIgnoreCase(text, quote.timeText) != 0;
             StaticLayout best = dropCap ? fit(ink, scale, boxWidth, boxHeight, hang, true) : null;
