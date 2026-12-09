@@ -12,6 +12,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass
 
 log = logging.getLogger(__name__)
 
@@ -20,19 +21,25 @@ FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 USER_AGENT = "author-clock/1.0"
 STALE_AFTER = 2 * 60 * 60  # stop showing a reading older than this (seconds)
 
-# WMO weather interpretation codes, as used by Open-Meteo.
-WMO_CODES = {
-    0: "Clear", 1: "Mostly clear", 2: "Partly cloudy", 3: "Overcast",
-    45: "Fog", 48: "Freezing fog",
-    51: "Light drizzle", 53: "Drizzle", 55: "Heavy drizzle",
-    56: "Freezing drizzle", 57: "Freezing drizzle",
-    61: "Light rain", 63: "Rain", 65: "Heavy rain",
-    66: "Freezing rain", 67: "Freezing rain",
-    71: "Light snow", 73: "Snow", 75: "Heavy snow", 77: "Snow grains",
-    80: "Light showers", 81: "Showers", 82: "Heavy showers",
-    85: "Snow showers", 86: "Heavy snow showers",
-    95: "Thunderstorm", 96: "Thunderstorm, hail", 99: "Thunderstorm, hail",
+# WMO weather interpretation codes, as used by Open-Meteo -> the icon drawn
+# for them (see render.draw_icon). "partly" and "clear" become sun or moon.
+WMO_ICONS = {
+    0: "clear", 1: "partly", 2: "partly", 3: "cloud",
+    45: "fog", 48: "fog",
+    51: "drizzle", 53: "drizzle", 55: "drizzle", 56: "sleet", 57: "sleet",
+    61: "rain", 63: "rain", 65: "rain", 66: "sleet", 67: "sleet",
+    71: "snow", 73: "snow", 75: "snow", 77: "snow",
+    80: "rain", 81: "rain", 82: "rain", 85: "snow", 86: "snow",
+    95: "storm", 96: "storm", 99: "storm",
 }
+
+
+@dataclass(frozen=True)
+class Reading:
+    """One weather reading: the icon's name (None if the code is unknown) and
+    the numbers, e.g. "34° · H 38° L 27°"."""
+    icon: str | None
+    text: str
 
 
 def _get_json(url: str, params: dict) -> dict:
@@ -67,25 +74,25 @@ def geocode(place: str) -> tuple[float, float, str]:
     return best["latitude"], best["longitude"], label
 
 
-def summarise(data: dict) -> str:
-    """Turn an Open-Meteo forecast response into one short line."""
+def summarise(data: dict) -> Reading:
+    """Turn an Open-Meteo forecast response into an icon and one short line."""
     current = data["current"]
     text = f"{round(current['temperature_2m'])}°"
-    description = WMO_CODES.get(current.get("weather_code"))
-    if description:
-        text += f" {description}"
+    icon = WMO_ICONS.get(current.get("weather_code"))
+    if icon in ("clear", "partly"):
+        icon += "-night" if current.get("is_day") == 0 else "-day"
     daily = data.get("daily") or {}
     highs, lows = daily.get("temperature_2m_max"), daily.get("temperature_2m_min")
     if highs and lows and highs[0] is not None and lows[0] is not None:
         text += f" · H {round(highs[0])}° L {round(lows[0])}°"
-    return text
+    return Reading(icon, text)
 
 
-def fetch(latitude: float, longitude: float, units: str) -> str:
+def fetch(latitude: float, longitude: float, units: str) -> Reading:
     return summarise(_get_json(FORECAST_URL, {
         "latitude": latitude,
         "longitude": longitude,
-        "current": "temperature_2m,weather_code",
+        "current": "temperature_2m,weather_code,is_day",
         "daily": "temperature_2m_max,temperature_2m_min",
         "temperature_unit": units,
         "timezone": "auto",
@@ -99,7 +106,7 @@ class Weather:
     def __init__(self, config: dict):
         self.config = config
         self.enabled = bool(config["location"]) or config["latitude"] is not None
-        self._summary: str | None = None
+        self._summary: Reading | None = None
         self._fetched_at = 0.0
         self._coordinates: tuple[float, float] | None = None
         self._stop = threading.Event()
@@ -137,7 +144,7 @@ class Weather:
     def stop(self) -> None:
         self._stop.set()
 
-    def summary(self) -> str | None:
+    def summary(self) -> Reading | None:
         """The latest reading, or None if there isn't a recent one."""
         if self._summary and time.monotonic() - self._fetched_at < STALE_AFTER:
             return self._summary

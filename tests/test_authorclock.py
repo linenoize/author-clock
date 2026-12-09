@@ -204,11 +204,27 @@ FORECAST = {
 }
 
 
-def test_weather_summary_line():
-    from authorclock.weather import summarise
+def test_weather_summary_is_an_icon_and_numbers():
+    from authorclock.weather import Reading, summarise
 
-    assert summarise(FORECAST) == "34° Light snow · H 38° L 27°"
-    assert summarise({"current": {"temperature_2m": -2.4, "weather_code": 1234}}) == "-2°"
+    assert summarise(FORECAST) == Reading("snow", "34° · H 38° L 27°")
+    assert summarise({"current": {"temperature_2m": -2.4, "weather_code": 1234}}) == Reading(None, "-2°")
+    night = {"current": {"temperature_2m": 50, "weather_code": 0, "is_day": 0}}
+    assert summarise(night).icon == "clear-night"
+    assert summarise({"current": {"temperature_2m": 50, "weather_code": 2, "is_day": 1}}).icon == "partly-day"
+
+
+def test_every_weather_icon_draws_inside_its_box():
+    from datetime import date
+
+    from authorclock.render import draw_icon
+    from authorclock.weather import WMO_ICONS
+
+    names = {name for name in WMO_ICONS.values() if name not in ("clear", "partly")}
+    names |= {"clear-day", "clear-night", "partly-day", "partly-night", "calendar"}
+    for name in names:
+        icon = draw_icon(name, 32, date(2026, 12, 9))
+        assert icon.height == 32 and ImageChops.invert(icon).getbbox(), name
 
 
 def test_geocode_uses_the_part_after_the_comma_to_pick(monkeypatch):
@@ -240,7 +256,7 @@ def test_weather_failures_are_swallowed_and_stale_readings_hidden(monkeypatch):
     monkeypatch.setattr(weather, "_get_json", boom)
     assert service.refresh() is False and service.summary() is None
     monkeypatch.setattr(weather, "_get_json", lambda url, params: FORECAST)
-    assert service.refresh() is True and service.summary().startswith("34°")
+    assert service.refresh() is True and service.summary().text.startswith("34°")
     service._fetched_at -= weather.STALE_AFTER + 1
     assert service.summary() is None
     assert not weather.Weather({"location": "", "latitude": None, "longitude": None,
@@ -578,17 +594,48 @@ def test_history_tolerates_a_damaged_or_unwritable_file(tmp_path):
 def test_footer_takes_turns_between_weather_and_literary_dates(book, monkeypatch):
     from authorclock import dates
 
+    from authorclock.render import Footer
+    from authorclock.weather import Reading
+
     class FakeWeather:
         def summary(self):
-            return "56° Clear"
+            return Reading("clear-day", "56°")
 
     monkeypatch.setattr(dates, "lines_for", lambda day: ["Bloomsday"] if day.day == 16 else [])
     config = load_config(None)
     clock = Clock(config, RecordingDisplay([], 1), book, FakeWeather())
-    assert clock._footer(datetime(2026, 6, 16, 9, 0)) == "56° Clear"
-    assert clock._footer(datetime(2026, 6, 16, 9, 1)) == "Bloomsday"
-    assert clock._footer(datetime(2026, 6, 17, 9, 1)) == "56° Clear"
+    sunny = Footer("56°", icon="clear-day")
+    bloomsday = Footer("Bloomsday", "On this day", "calendar", datetime(2026, 6, 16).date())
+    assert clock._footer(datetime(2026, 6, 16, 9, 0)) == sunny
+    assert clock._footer(datetime(2026, 6, 16, 9, 1)) == bloomsday
+    assert clock._footer(datetime(2026, 6, 17, 9, 1)) == sunny
     clock.weather = None
-    assert clock._footer(datetime(2026, 6, 16, 9, 0)) == "Bloomsday"
+    assert clock._footer(datetime(2026, 6, 16, 9, 0)) == bloomsday
     config["quotes"]["literary_dates"] = False
     assert clock._footer(datetime(2026, 6, 16, 9, 0)) is None
+
+
+def test_birthdays_are_captioned_so_they_are_not_taken_for_the_quote_author():
+    from authorclock import dates
+
+    assert dates.describe("Joanna Trollope, born 1943") == ("Born on this day in 1943", "Joanna Trollope")
+    assert dates.describe("Bloomsday: the day of Ulysses, 1904") == (
+        "On this day", "Bloomsday: the day of Ulysses, 1904")
+
+
+def test_time_in_figures_for_the_corner():
+    from authorclock.clock import clock_text
+
+    layout = dict(LAYOUT, show_time=True, clock_24h=False)
+    assert clock_text(datetime(2026, 1, 1, 0, 5), layout) == "12:05"
+    assert clock_text(datetime(2026, 1, 1, 21, 41), layout) == "9:41"
+    assert clock_text(datetime(2026, 1, 1, 21, 41), dict(layout, clock_24h=True)) == "21:41"
+    assert clock_text(datetime(2026, 1, 1, 21, 41), dict(layout, show_time=False)) is None
+
+
+def test_corner_time_sits_in_the_top_right_margin():
+    quote = Quote("21:41", "nine forty-one", "It was nine forty-one.", "T", "A")
+    plain = render_quote(quote, SIZE, LAYOUT)
+    timed = render_quote(quote, SIZE, LAYOUT, clock="9:41")
+    changed = ImageChops.difference(plain.convert("L"), timed.convert("L")).getbbox()
+    assert changed and changed[1] >= 0 and changed[3] <= 36 and changed[0] > 800 / 2

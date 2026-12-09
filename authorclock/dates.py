@@ -11,6 +11,7 @@ from __future__ import annotations
 import datetime
 import json
 import logging
+import re
 import time
 import urllib.parse
 import urllib.request
@@ -52,6 +53,23 @@ def _load(path: Path) -> dict[str, list[str]]:
 def lines_for(day: datetime.date, path: Path = DATES_FILE) -> list[str]:
     """The literary lines for a calendar day (often none)."""
     return list(_load(path).get(day.strftime("%m-%d"), ()))
+
+
+BORN = re.compile(r"^(?P<name>.+), born (?P<year>\d{3,4})$")
+
+
+def describe(line: str) -> tuple[str, str]:
+    """Split a literary line into (caption, main text) for the clock's corner.
+
+    "Virginia Woolf, born 1882" -> ("Born on this day in 1882", "Virginia Woolf");
+    anything else -> ("On this day", line). Next to a calendar showing the date,
+    this tells the reader why the name is there (and that it is not the author
+    of the quote above).
+    """
+    match = BORN.match(line)
+    if match:
+        return f"Born on this day in {match['year']}", match["name"]
+    return "On this day", line
 
 
 # --- generating the birthdays (PC side) ---

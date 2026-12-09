@@ -16,6 +16,7 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.os.Build;
 import android.os.Bundle;
@@ -26,6 +27,7 @@ import android.text.Spanned;
 import android.text.StaticLayout;
 import android.text.TextPaint;
 import android.text.TextUtils;
+import android.text.format.DateFormat;
 import android.text.style.LeadingMarginSpan;
 import android.text.style.MetricAffectingSpan;
 import android.text.InputType;
@@ -56,6 +58,8 @@ import java.util.HashMap;
 import java.util.Locale;
 import java.util.Properties;
 import java.util.Random;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * The whole clock: one full-screen view that shows a literary quote for the
@@ -77,6 +81,7 @@ public class ClockActivity extends Activity {
         {"drop_cap", "Large first letter (drop cap)"},
         {"hanging_quotes", "Quotation marks hang in the margin"},
         {"ornament", "Small ornament above the book's name"},
+        {"show_time", "Small time in figures in the corner"},
         {"#", "Quotes"},
         {"no_repeats", "Don't repeat a quote until the others have had a turn"},
         {"literary_dates", "Authors' birthdays and bookish days"},
@@ -91,6 +96,9 @@ public class ClockActivity extends Activity {
 
     private static final String OPENING_MARKS = "\u201c\u2018\"'";
     private static final int DROP_CAP_LINES = 3;
+    private static final String[] MONTHS = {"JAN", "FEB", "MAR", "APR", "MAY", "JUN",
+            "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"};
+    private static final Pattern BORN = Pattern.compile("^(.+), born (\\d{3,4})$");
 
     /** One row of quotes.tsv. */
     private static final class Quote {
@@ -121,7 +129,9 @@ public class ClockActivity extends Activity {
     private Bitmap cover;
     private boolean flashing;
 
+    /** The latest weather: the numbers ("34° · H 38° L 27°") and its icon's name (or null). */
     private volatile String weather;
+    private volatile String weatherIcon;
     private volatile long weatherAt;
     private volatile long weatherTriedAt;
     private volatile boolean weatherBusy;
@@ -827,13 +837,14 @@ public class ClockActivity extends Activity {
                     // Plain http on purpose: old Android cannot verify today's https certificates.
                     String url = "http://api.open-meteo.com/v1/forecast?latitude=" + latitude
                             + "&longitude=" + longitude
-                            + "&current=temperature_2m,weather_code"
+                            + "&current=temperature_2m,weather_code,is_day"
                             + "&daily=temperature_2m_max,temperature_2m_min"
                             + "&temperature_unit=" + units
                             + "&timezone=auto&forecast_days=1";
-                    String summary = summarise(new JSONObject(fetch(url)));
+                    String[] summary = summarise(new JSONObject(fetch(url)));
                     if (version == weatherVersion) {
-                        weather = summary;
+                        weatherIcon = summary[0];
+                        weather = summary[1];
                         weatherAt = System.currentTimeMillis();
                         view.postInvalidate();
                     }
@@ -874,43 +885,29 @@ public class ClockActivity extends Activity {
         }
     }
 
-    private static String describe(int code) {
+    /** The icon for a WMO weather code, as in authorclock/weather.py; "clear" and "partly" get -day or -night. */
+    private static String icon(int code) {
         switch (code) {
-            case 0: return "Clear";
-            case 1: return "Mostly clear";
-            case 2: return "Partly cloudy";
-            case 3: return "Overcast";
-            case 45: return "Fog";
-            case 48: return "Freezing fog";
-            case 51: return "Light drizzle";
-            case 53: return "Drizzle";
-            case 55: return "Heavy drizzle";
-            case 56: case 57: return "Freezing drizzle";
-            case 61: return "Light rain";
-            case 63: return "Rain";
-            case 65: return "Heavy rain";
-            case 66: case 67: return "Freezing rain";
-            case 71: return "Light snow";
-            case 73: return "Snow";
-            case 75: return "Heavy snow";
-            case 77: return "Snow grains";
-            case 80: return "Light showers";
-            case 81: return "Showers";
-            case 82: return "Heavy showers";
-            case 85: return "Snow showers";
-            case 86: return "Heavy snow showers";
-            case 95: return "Thunderstorm";
-            case 96: case 99: return "Thunderstorm, hail";
+            case 0: return "clear";
+            case 1: case 2: return "partly";
+            case 3: return "cloud";
+            case 45: case 48: return "fog";
+            case 51: case 53: case 55: return "drizzle";
+            case 56: case 57: case 66: case 67: return "sleet";
+            case 61: case 63: case 65: case 80: case 81: case 82: return "rain";
+            case 71: case 73: case 75: case 77: case 85: case 86: return "snow";
+            case 95: case 96: case 99: return "storm";
             default: return null;
         }
     }
 
-    private static String summarise(JSONObject data) throws Exception {
+    /** -> {icon name or null, "34° · H 38° L 27°"} */
+    private static String[] summarise(JSONObject data) throws Exception {
         JSONObject current = data.getJSONObject("current");
         String text = Math.round(current.getDouble("temperature_2m")) + "°";
-        String description = describe(current.optInt("weather_code", -1));
-        if (description != null) {
-            text += " " + description;
+        String icon = icon(current.optInt("weather_code", -1));
+        if ("clear".equals(icon) || "partly".equals(icon)) {
+            icon += current.optInt("is_day", 1) == 0 ? "-night" : "-day";
         }
         JSONObject daily = data.optJSONObject("daily");
         if (daily != null) {
@@ -922,7 +919,7 @@ public class ClockActivity extends Activity {
                         + Math.round(lows.getDouble(0)) + "°";
             }
         }
-        return text;
+        return new String[] {icon, text};
     }
 
     // --- drawing ---
@@ -977,6 +974,150 @@ public class ClockActivity extends Activity {
                 canvas.drawText(letter, x + offset, layout.getLineBaseline(DROP_CAP_LINES - 1), paint);
             }
         }
+    }
+
+    /**
+     * Draws the small pictograms of authorclock/render.py (draw_icon): weather and
+     * the calendar page. Coordinates are fractions of the icon's height.
+     */
+    private static final class Pen {
+        final Canvas canvas;
+        final float x, y, h, t;
+        final int ink, paper;
+        final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        Pen(Canvas canvas, float x, float y, float h, int ink, int paper) {
+            this.canvas = canvas;
+            this.x = x;
+            this.y = y;
+            this.h = h;
+            this.ink = ink;
+            this.paper = paper;
+            t = Math.max(1f, h * 0.075f) / h;
+            stroke.setStyle(Paint.Style.STROKE);
+            stroke.setStrokeWidth(t * h);
+            stroke.setStrokeCap(Paint.Cap.ROUND);
+            stroke.setColor(ink);
+        }
+
+        void disc(float cx, float cy, float r, int colour) {
+            fill.setColor(colour);
+            canvas.drawCircle(x + cx * h, y + cy * h, r * h, fill);
+        }
+
+        void ring(float cx, float cy, float r) {
+            canvas.drawCircle(x + cx * h, y + cy * h, r * h, stroke);
+        }
+
+        void line(float x1, float y1, float x2, float y2) {
+            canvas.drawLine(x + x1 * h, y + y1 * h, x + x2 * h, y + y2 * h, stroke);
+        }
+
+        void sun(float cx, float cy, float r) {
+            ring(cx, cy, r);
+            for (int step = 0; step < 8; step++) {
+                double angle = step * Math.PI / 4;
+                float dx = (float) Math.cos(angle), dy = (float) Math.sin(angle);
+                line(cx + dx * r * 1.55f, cy + dy * r * 1.55f, cx + dx * r * 2.05f, cy + dy * r * 2.05f);
+            }
+        }
+
+        void moon(float cx, float cy, float r) {
+            disc(cx, cy, r, ink);
+            disc(cx + r * 0.45f, cy - r * 0.35f, r * 0.85f, paper);
+        }
+
+        /** Three circles on a flat base: in ink a stroke larger, then in paper, leaving the outline. */
+        void cloud(float cx, float cy, float w) {
+            float[][] parts = {{-0.28f, 0.06f, 0.17f}, {-0.03f, -0.08f, 0.26f}, {0.25f, 0.04f, 0.19f}};
+            for (int pass = 0; pass < 2; pass++) {
+                float grow = pass == 0 ? t : 0;
+                int colour = pass == 0 ? ink : paper;
+                for (float[] part : parts) {
+                    disc(cx + part[0] * w, cy + part[1] * w, part[2] * w + grow, colour);
+                }
+                fill.setColor(colour);
+                canvas.drawRect(x + (cx - 0.28f * w) * h, y + cy * h,
+                        x + (cx + 0.25f * w) * h, y + (cy + 0.23f * w + grow) * h, fill);
+            }
+        }
+
+        void polygon(float[] points) {
+            Path path = new Path();
+            path.moveTo(x + points[0] * h, y + points[1] * h);
+            for (int i = 2; i < points.length; i += 2) {
+                path.lineTo(x + points[i] * h, y + points[i + 1] * h);
+            }
+            path.close();
+            fill.setColor(ink);
+            canvas.drawPath(path, fill);
+        }
+    }
+
+    /** Draws icon `name` `h` pixels tall with its top-left at (x, y); returns its width. */
+    private float drawIcon(Canvas canvas, String name, float x, float y, float h, int ink, int paper,
+            Calendar day) {
+        Pen pen = new Pen(canvas, x, y, h, ink, paper);
+        if (name.equals("calendar")) {
+            float w = h * 0.86f, half = pen.t * h / 2f, radius = 0.12f * h;
+            canvas.drawRoundRect(new RectF(x + half, y + half, x + w - half, y + h - half),
+                    radius, radius, pen.stroke);
+            pen.fill.setColor(ink);
+            canvas.drawRoundRect(new RectF(x, y, x + w, y + 0.36f * h), radius, radius, pen.fill);
+            canvas.drawRect(x, y + 0.2f * h, x + w, y + 0.36f * h, pen.fill);
+            TextPaint text = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+            text.setTypeface(bold);
+            text.setTextAlign(Paint.Align.CENTER);
+            text.setTextSize(0.25f * h);
+            text.setColor(paper);
+            Paint.FontMetrics m = text.getFontMetrics();
+            canvas.drawText(MONTHS[day.get(Calendar.MONTH)], x + w / 2f,
+                    y + 0.19f * h - (m.ascent + m.descent) / 2f, text);
+            text.setTextSize(0.46f * h);
+            text.setColor(ink);
+            m = text.getFontMetrics();
+            canvas.drawText(String.valueOf(day.get(Calendar.DAY_OF_MONTH)), x + w / 2f,
+                    y + 0.68f * h - (m.ascent + m.descent) / 2f, text);
+            return w;
+        }
+        if (name.equals("clear-day")) {
+            pen.sun(0.5f, 0.5f, 0.19f);
+        } else if (name.equals("clear-night")) {
+            pen.moon(0.5f, 0.5f, 0.3f);
+        } else if (name.startsWith("partly")) {
+            if (name.equals("partly-day")) {
+                pen.sun(0.35f, 0.37f, 0.14f);
+            } else {
+                pen.moon(0.3f, 0.3f, 0.27f);
+            }
+            pen.cloud(0.6f, 0.62f, 0.68f);
+        } else if (name.equals("cloud")) {
+            pen.cloud(0.5f, 0.55f, 0.95f);
+        } else if (name.equals("fog")) {
+            pen.cloud(0.5f, 0.36f, 0.8f);
+            pen.line(0.18f, 0.7f, 0.82f, 0.7f);
+            pen.line(0.3f, 0.86f, 0.7f, 0.86f);
+        } else {
+            pen.cloud(0.5f, 0.33f, 0.8f);
+            if (name.equals("storm")) {
+                pen.polygon(new float[] {0.58f, 0.5f, 0.33f, 0.78f, 0.49f, 0.78f, 0.4f, 1.0f,
+                        0.71f, 0.68f, 0.54f, 0.68f, 0.66f, 0.5f});
+            }
+            float[] xs = {0.28f, 0.5f, 0.72f};
+            for (int i = 0; i < 3; i++) {
+                float cx = xs[i];
+                if (name.equals("snow") || (name.equals("sleet") && i == 1)) {
+                    pen.disc(cx, i != 1 ? 0.7f : 0.88f, 0.075f, ink);
+                } else if (name.equals("drizzle")) {
+                    pen.line(cx + 0.04f, 0.64f, cx - 0.02f, 0.74f);
+                    pen.line(cx, 0.84f, cx - 0.06f, 0.94f);
+                } else if (!name.equals("storm")) {
+                    pen.line(cx + 0.07f, 0.62f, cx - 0.07f, 0.92f);
+                }
+            }
+        }
+        return h;
     }
 
     private final class ClockView extends View {
@@ -1096,25 +1237,78 @@ public class ClockActivity extends Activity {
             TextPaint small = paint(smallSize, ink);
             int footerBlock = 0;
             float footerWidth = 0;
-            // Bottom-left line: the weather, taking turns with any literary date for today.
-            CharSequence footer = System.currentTimeMillis() - weatherAt < WEATHER_STALE_MS ? weather : null;
+            // Bottom-left corner: the weather, taking turns with any literary date for
+            // today, which comes with a calendar and a caption ("Born on this day in 1943")
+            // so the name is not taken for the author of the quote.
+            boolean fresh = System.currentTimeMillis() - weatherAt < WEATHER_STALE_MS;
+            String footer = fresh ? weather : null;
+            String footerIcon = fresh ? weatherIcon : null;
+            String caption = null;
             Calendar now = Calendar.getInstance();
             ArrayList<String> today = dates.get(String.format(Locale.US, "%02d-%02d",
                     now.get(Calendar.MONTH) + 1, now.get(Calendar.DAY_OF_MONTH)));
             int minute = now.get(Calendar.MINUTE);
             if (option("literary_dates") && today != null && !today.isEmpty()
                     && (footer == null || minute % 2 == 1)) {
-                footer = today.get((minute / 2) % today.size());
+                String line = today.get((minute / 2) % today.size());
+                Matcher born = BORN.matcher(line);
+                if (born.matches()) {
+                    caption = "Born on this day in " + born.group(2);
+                    footer = born.group(1);
+                } else {
+                    caption = "On this day";
+                    footer = line;
+                }
+                footerIcon = "calendar";
             }
             if (footer != null) {
-                footer = TextUtils.ellipsize(footer, small, boxWidth * 0.5f, TextUtils.TruncateAt.END);
-                footerWidth = small.measureText(footer, 0, footer.length());
-                StaticLayout line = layout(footer, small, boxWidth, Layout.Alignment.ALIGN_NORMAL);
-                footerBlock = line.getHeight();
-                canvas.save();
-                canvas.translate(margin, bottom - footerBlock);
-                line.draw(canvas);
-                canvas.restore();
+                float baseline = bottom - small.getFontMetrics().descent;
+                float top = baseline + small.getFontMetrics().ascent;
+                TextPaint captionPaint = paint(smallSize * 0.78f, ink);
+                captionPaint.setTypeface(italic);
+                float captionBaseline = 0;
+                if (caption != null) {
+                    captionBaseline = baseline - Math.round(smallSize * 1.12f);
+                    top = captionBaseline + captionPaint.getFontMetrics().ascent;
+                }
+                float x = margin;
+                if (footerIcon != null) {
+                    float iconHeight, iconTop;
+                    if (footerIcon.equals("calendar")) {
+                        iconHeight = bottom - top;
+                        iconTop = top;
+                    } else {
+                        iconHeight = Math.round(smallSize * 1.5f);
+                        Rect cap = new Rect();
+                        small.getTextBounds("H", 0, 1, cap);
+                        iconTop = Math.min(baseline - cap.height() / 2f - iconHeight / 2f, bottom - iconHeight);
+                    }
+                    x += drawIcon(canvas, footerIcon, x, iconTop, iconHeight, ink, background, now)
+                            + Math.round(smallSize * 0.45f);
+                    top = Math.min(top, iconTop);
+                }
+                float room = boxWidth * 0.5f - (x - margin);
+                CharSequence text = TextUtils.ellipsize(footer, small, room, TextUtils.TruncateAt.END);
+                canvas.drawText(text, 0, text.length(), x, baseline, small);
+                float used = small.measureText(text, 0, text.length());
+                if (caption != null) {
+                    CharSequence small2 = TextUtils.ellipsize(caption, captionPaint, room, TextUtils.TruncateAt.END);
+                    canvas.drawText(small2, 0, small2.length(), x, captionBaseline, captionPaint);
+                    used = Math.max(used, captionPaint.measureText(small2, 0, small2.length()));
+                }
+                footerWidth = x - margin + used;
+                footerBlock = Math.round(bottom - top);
+            }
+            if (option("show_time") && shownMinute.length() == 5) {
+                // The time in figures, small and grey, in the top-right margin.
+                int hour = Integer.parseInt(shownMinute.substring(0, 2));
+                String time = flag("clock_24h") || DateFormat.is24HourFormat(getContext()) ? shownMinute
+                        : ((hour + 11) % 12 + 1) + shownMinute.substring(2);
+                TextPaint timePaint = paint(smallSize * 0.85f, dark ? 0xFF999999 : 0xFF666666);
+                timePaint.setTextAlign(Paint.Align.RIGHT);
+                Rect digit = new Rect();
+                timePaint.getTextBounds("8", 0, 1, digit);
+                canvas.drawText(time, width - margin, Math.round((margin + digit.height()) / 2f), timePaint);
             }
             boolean credited = quote.title.length() > 0 || quote.author.length() > 0;
             if (credited) {

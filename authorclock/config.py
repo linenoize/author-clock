@@ -54,6 +54,9 @@ DEFAULTS: dict = {
         "hanging_quotes": True,
         "ornament": True,  # a short rule between the quote and its credit
         "drop_cap": False,  # a three-line initial letter, on quotes long enough for one
+        # The time in figures, small, in the top-right corner, for a quick glance.
+        "show_time": True,
+        "clock_24h": False,  # "21:41" rather than "9:41"
         # For LCD screens (the laptop variant): smooth greyscale text, and
         # white-on-black. Leave both off for e-paper.
         "antialias": False,

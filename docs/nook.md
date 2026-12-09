@@ -58,7 +58,7 @@ kept after a restart or an app update. Scroll the list for the rest.
 | Section | Option |
 |---|---|
 | Screen | Portrait; white text on black (for LCD screens); the hourly flash |
-| Page | Typeface: Baskerville, Garamond or Caslon; large first letter (drop cap); quotation marks hanging in the margin; the small ornament above the book's name |
+| Page | Typeface: Baskerville, Garamond or Caslon; large first letter (drop cap); quotation marks hanging in the margin; the small ornament above the book's name; the small time in figures in the top-right corner (12- or 24-hour as the Nook is set, or 24-hour with `clock_24h` in `config.toml`) |
 | Quotes | No repeats; authors' birthdays and bookish days; quiet hours (shown with their times) |
 | Weather… | The town and Fahrenheit or Celsius (below) |
 

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import math
 import re
+from dataclasses import dataclass
+from datetime import date
 from functools import lru_cache
 from pathlib import Path
 
@@ -22,6 +25,20 @@ LINE_SPACING = 1.35
 OPENING_MARKS = "\u201c\u2018\"'"
 DROP_CAP_LINES = 3
 _typeface = "baskerville"
+
+MONTHS = ("JAN", "FEB", "MAR", "APR", "MAY", "JUN",
+          "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
+SUPERSAMPLE = 4  # icons are drawn this many times larger, then scaled down
+
+
+@dataclass(frozen=True)
+class Footer:
+    """The bottom-left corner: an icon, the main text and an optional caption
+    (a smaller italic line above it)."""
+    text: str
+    caption: str = ""
+    icon: str | None = None  # a weather icon (see draw_icon) or "calendar"
+    day: date | None = None  # the date a calendar icon shows
 
 # A span is (text, style); a word is a list of spans drawn with no gap between
 # them (so "midnight." can be bold "midnight" + regular "."); a paragraph is a
@@ -197,6 +214,154 @@ def prepare_cover(cover: Image.Image, height: int, max_width: int, mode: str) ->
     return thumbnail
 
 
+def draw_icon(name: str, height: int, day: date | None = None) -> Image.Image:
+    """A small black-on-white pictogram, `height` pixels tall, in "L" mode.
+
+    Weather: clear-day, clear-night, partly-day, partly-night, cloud, fog,
+    drizzle, rain, sleet, snow, storm. "calendar" is a desk-calendar page
+    showing `day`'s month and date. Coordinates below are fractions of the
+    height; the Nook app (ClockActivity.drawIcon) draws the same shapes.
+    """
+    h = height * SUPERSAMPLE
+    w = round(h * 0.86) if name == "calendar" else h
+    image = Image.new("L", (w, h), 255)
+    draw = ImageDraw.Draw(image)
+    stroke = max(SUPERSAMPLE, round(h * 0.075))
+    t = stroke / h
+
+    def disc(cx, cy, r, fill=0):
+        draw.ellipse(((cx - r) * h, (cy - r) * h, (cx + r) * h, (cy + r) * h), fill=fill)
+
+    def ring(cx, cy, r):
+        draw.ellipse(((cx - r - t / 2) * h, (cy - r - t / 2) * h,
+                      (cx + r + t / 2) * h, (cy + r + t / 2) * h), outline=0, width=stroke)
+
+    def line(x1, y1, x2, y2):
+        draw.line((x1 * h, y1 * h, x2 * h, y2 * h), fill=0, width=stroke)
+        disc(x1, y1, t / 2)  # round ends
+        disc(x2, y2, t / 2)
+
+    def sun(cx, cy, r):
+        ring(cx, cy, r)
+        for step in range(8):
+            angle = step * math.pi / 4
+            dx, dy = math.cos(angle), math.sin(angle)
+            line(cx + dx * r * 1.55, cy + dy * r * 1.55, cx + dx * r * 2.05, cy + dy * r * 2.05)
+
+    def moon(cx, cy, r):
+        disc(cx, cy, r)
+        disc(cx + r * 0.45, cy - r * 0.35, r * 0.85, 255)
+
+    def cloud(cx, cy, width):
+        # Three overlapping circles on a flat base: drawn in ink a stroke larger,
+        # then in white, which leaves the outline (and hides what is behind).
+        parts = ((-0.28, 0.06, 0.17), (-0.03, -0.08, 0.26), (0.25, 0.04, 0.19))
+        for grow, fill in ((t, 0), (0.0, 255)):
+            for dx, dy, r in parts:
+                disc(cx + dx * width, cy + dy * width, r * width + grow, fill)
+            draw.rectangle(((cx - 0.28 * width) * h, cy * h,
+                            (cx + 0.25 * width) * h, (cy + 0.23 * width + grow) * h), fill=fill)
+
+    if name == "calendar":
+        right, radius = w / h, 0.12
+        box = (t / 2 * h, t / 2 * h, (right - t / 2) * h, (1 - t / 2) * h)
+        draw.rounded_rectangle(box, radius=radius * h, outline=0, width=stroke)
+        draw.rounded_rectangle((0, 0, w - 1, 0.36 * h), radius=radius * h, fill=0)
+        draw.rectangle((0, 0.2 * h, w - 1, 0.36 * h), fill=0)
+        if day is not None:
+            draw.text((w / 2, 0.19 * h), MONTHS[day.month - 1], font=font("bold", round(0.25 * h)),
+                      fill=255, anchor="mm")
+            draw.text((w / 2, 0.68 * h), str(day.day), font=font("bold", round(0.46 * h)),
+                      fill=0, anchor="mm")
+    elif name == "clear-day":
+        sun(0.5, 0.5, 0.19)
+    elif name == "clear-night":
+        moon(0.5, 0.5, 0.3)
+    elif name in ("partly-day", "partly-night"):
+        if name == "partly-day":
+            sun(0.35, 0.37, 0.14)
+        else:
+            moon(0.3, 0.3, 0.27)
+        cloud(0.6, 0.62, 0.68)
+    elif name == "cloud":
+        cloud(0.5, 0.55, 0.95)
+    elif name == "fog":
+        cloud(0.5, 0.36, 0.8)
+        line(0.18, 0.7, 0.82, 0.7)
+        line(0.3, 0.86, 0.7, 0.86)
+    elif name in ("drizzle", "rain", "sleet", "snow", "storm"):
+        cloud(0.5, 0.33, 0.8)  # bottom edge at 0.51
+        if name == "storm":
+            draw.polygon([(x * h, y * h) for x, y in ((0.58, 0.5), (0.33, 0.78), (0.49, 0.78),
+                          (0.4, 1.0), (0.71, 0.68), (0.54, 0.68), (0.66, 0.5))], fill=0)
+        for index, x in enumerate((0.28, 0.5, 0.72)):
+            if name == "snow" or (name == "sleet" and index == 1):
+                disc(x, 0.7 if index != 1 else 0.88, 0.075)
+            elif name == "drizzle":
+                line(x + 0.04, 0.64, x - 0.02, 0.74)
+                line(x - 0.0, 0.84, x - 0.06, 0.94)
+            elif name != "storm":
+                line(x + 0.07, 0.62, x - 0.07, 0.92)
+    return image.resize((round(w / SUPERSAMPLE), height), Image.LANCZOS)
+
+
+def _clip(text: str, face: ImageFont.FreeTypeFont, limit: float) -> str:
+    """`text`, cut with an ellipsis if it is wider than `limit`."""
+    if face.getlength(text) <= limit:
+        return text
+    while text and face.getlength(text.rstrip() + "…") > limit:
+        text = text[:-1]
+    return text.rstrip() + "…"
+
+
+def _draw_footer(image: Image.Image, footer: Footer, size: int, left: int, bottom: int,
+                 limit: float) -> tuple[float, int]:
+    """Draw the bottom-left corner; returns its (width, height)."""
+    draw = ImageDraw.Draw(image)
+    face = font("regular", size)
+    ascent, descent = face.getmetrics()
+    baseline = bottom - descent
+    top = baseline - ascent
+    caption_face = font("italic", round(size * 0.78))
+    caption_baseline = 0
+    if footer.caption:
+        caption_baseline = baseline - round(size * 1.12)
+        top = caption_baseline - caption_face.getmetrics()[0]
+    x = left
+    if footer.icon:
+        if footer.icon == "calendar":
+            icon_height = bottom - top
+            icon_top = top
+        else:
+            icon_height = round(size * 1.5)
+            cap_height = -face.getbbox("H", anchor="ls")[1]
+            icon_top = min(round(baseline - cap_height / 2 - icon_height / 2), bottom - icon_height)
+        icon = draw_icon(footer.icon, icon_height, footer.day)
+        if image.mode == "1":
+            icon = icon.point(lambda value: 255 if value >= 128 else 0).convert("1")
+        image.paste(icon, (x, icon_top))
+        top = min(top, icon_top)
+        x += icon.width + round(size * 0.45)
+    room = limit - (x - left)
+    text = _clip(footer.text, face, room)
+    draw.text((x, baseline), text, font=face, fill=0, anchor="ls")
+    used = face.getlength(text)
+    if footer.caption:
+        caption = _clip(footer.caption, caption_face, room)
+        draw.text((x, caption_baseline), caption, font=caption_face, fill=0, anchor="ls")
+        used = max(used, caption_face.getlength(caption))
+    return x - left + used, bottom - top
+
+
+def _draw_time(image: Image.Image, text: str, size: int, right: int, margin: int) -> None:
+    """The time in figures, small, in the top-right margin (grey where the screen has grey)."""
+    face = font("regular", size)
+    cap_height = -face.getbbox("8", anchor="ls")[1]
+    fill = 0 if image.mode == "1" else 120
+    ImageDraw.Draw(image).text((right, round((margin + cap_height) / 2)), text, font=face,
+                               fill=fill, anchor="rs")
+
+
 def _quote_spans(quote: Quote) -> list[Span]:
     """Split the quote so the words naming the time come out bold."""
     match = re.search(re.escape(quote.time_text), quote.text, re.I) if quote.time_text else None
@@ -223,14 +388,16 @@ def render_quote(
     quote: Quote,
     size: tuple[int, int],
     layout: dict,
-    footer: str | None = None,
+    footer: Footer | str | None = None,
     cover: Image.Image | None = None,
+    clock: str | None = None,
 ) -> Image.Image:
     """Draw `quote` on an image of `size` (width, height).
 
-    `footer` is a short line (the weather, or a literary date) for the
-    bottom-left corner; the attribution keeps to the right of it. `cover` is a
-    book-cover picture to sit to the left of the quote.
+    `footer` is the bottom-left corner (the weather, or a literary date with a
+    calendar); the attribution keeps to the right of it. `cover` is a
+    book-cover picture to sit to the left of the quote. `clock` is the time in
+    figures ("9:41"), drawn small in the top-right corner.
 
     Layout sizes are given for an 800x480 panel and scaled to `size`. The image
     is 1-bit for e-paper, or smooth greyscale when layout["antialias"] is set
@@ -253,19 +420,13 @@ def render_quote(
     attribution_size = px(layout["attribution_font_size"] * em)
     footer_width = 0.0
     footer_block = 0
-    if footer:
-        face = font("regular", attribution_size)
-        limit = box_width * 0.5
-        if face.getlength(footer) > limit:  # a long literary date: cut it with an ellipsis
-            while footer and face.getlength(footer.rstrip() + "…") > limit:
-                footer = footer[:-1]
-            footer = footer.rstrip() + "…"
-        footer_lines = _wrap(_paragraphs([(footer, "regular")]), attribution_size, float("inf"))
-        space = face.getlength(" ")
-        footer_width = sum(w for _, w in footer_lines[0]) + space * (len(footer_lines[0]) - 1)
-        footer_block = _block_height(1, attribution_size)
-        _draw_lines(draw, footer_lines, attribution_size, margin, bottom - footer_block,
-                    box_width, "left")
+    if isinstance(footer, str):
+        footer = Footer(footer)
+    if footer and footer.text:
+        footer_width, footer_block = _draw_footer(image, footer, attribution_size, margin,
+                                                  bottom, box_width * 0.5)
+    if clock:
+        _draw_time(image, clock, round(attribution_size * 0.85), width - margin, margin)
     credited = bool(quote.title or quote.author)
     if credited:
         spans: list[Span] = [("— ", "regular"), (quote.title, "italic")]

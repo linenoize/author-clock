@@ -36,7 +36,8 @@ allow_nsfw = true
 # Let a minute's quotes take turns, so the same one doesn't come up two days running.
 no_repeats = true
 # On authors' birthdays and bookish days (Bloomsday...), the bottom-left line
-# takes turns between the weather and e.g. "Virginia Woolf, born 1882".
+# takes turns between the weather and a small calendar showing the date, with
+# e.g. "Born on this day in 1882 / Virginia Woolf".
 # The list is authorclock/data/literary_dates.csv; add your own dates there.
 literary_dates = true
 
@@ -62,10 +63,12 @@ typeface = "baskerville"
 hanging_quotes = true   # opening quotation marks hang in the margin
 ornament = true         # a short rule between the quote and its credit
 drop_cap = false        # a large first letter on quotes long enough for one
+show_time = true        # the time in figures, small, in the top-right corner
+clock_24h = false       # "21:41" rather than "9:41"
 
 [weather]
-# Where the clock lives, e.g. "Portland, Maine". Shown as a small line at the
-# bottom left ("34° Light snow · H 38° L 27°"). Leave empty for no weather.
+# Where the clock lives, e.g. "Portland, Maine". Shown at the bottom left as an
+# icon (sun, cloud, rain, snow...) and "34° · H 38° L 27°". Leave empty for no weather.
 location = "Hiawassee, GA 30546"
 # Or pin it exactly (these win over `location`):
 # latitude = 43.66

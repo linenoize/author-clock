@@ -13,7 +13,7 @@ from . import dates
 from .config import parse_hhmm
 from .covers import load_cover
 from .quotes import QuoteBook
-from .render import render_message, render_quote
+from .render import Footer, render_message, render_quote
 
 log = logging.getLogger(__name__)
 
@@ -30,6 +30,31 @@ def time_is_synced() -> bool:
     except (OSError, subprocess.TimeoutExpired):
         return True
     return result.returncode != 0 or result.stdout.strip() != "no"
+
+
+def clock_text(moment: datetime, layout: dict) -> str | None:
+    """The time in figures for the corner ("9:41", or "21:41"), if it is shown."""
+    if not layout["show_time"]:
+        return None
+    if layout["clock_24h"]:
+        return moment.strftime("%H:%M")
+    return f"{(moment.hour - 1) % 12 + 1}:{moment.minute:02d}"
+
+
+def footer_for(minute: datetime, reading, literary_dates: bool) -> Footer | None:
+    """The weather, taking turns each minute with any literary date for the day.
+
+    A literary date comes with a calendar showing the day and a caption saying
+    why the name is there ("Born on this day in 1882"), so it is not taken for
+    the author of the quote.
+    """
+    lines = dates.lines_for(minute.date()) if literary_dates else []
+    if lines and (reading is None or minute.minute % 2 == 1):
+        caption, text = dates.describe(lines[(minute.minute // 2) % len(lines)])
+        return Footer(text, caption, "calendar", minute.date())
+    if reading is None:
+        return None
+    return Footer(reading.text, icon=reading.icon)
 
 
 def _floor_minute(moment: datetime) -> datetime:
@@ -56,13 +81,10 @@ class Clock:
             return start <= minute < end
         return minute >= start or minute < end  # the quiet hours run past midnight
 
-    def _footer(self, minute: datetime) -> str | None:
-        """Bottom-left line: the weather, taking turns with any literary date."""
-        weather = self.weather.summary() if self.weather else None
-        lines = dates.lines_for(minute.date()) if self.config["quotes"]["literary_dates"] else []
-        if lines and (weather is None or minute.minute % 2 == 1):
-            return lines[(minute.minute // 2) % len(lines)]
-        return weather
+    def _footer(self, minute: datetime) -> Footer | None:
+        """Bottom-left corner: the weather, taking turns with any literary date."""
+        return footer_for(minute, self.weather.summary() if self.weather else None,
+                          self.config["quotes"]["literary_dates"])
 
     def _render(self, minute: datetime):
         sfw_only = self._is_night(minute) and self.config["night"]["skip_nsfw"]
@@ -70,7 +92,8 @@ class Clock:
         log.debug("%s  %s — %s", quote.time, quote.title, quote.author)
         layout = self.config["layout"]
         cover = load_cover(quote.title, quote.author) if layout["show_covers"] else None
-        return render_quote(quote, self.display.size, layout, self._footer(minute), cover)
+        return render_quote(quote, self.display.size, layout, self._footer(minute), cover,
+                            clock_text(minute, layout))
 
     def _is_full_refresh(self, minute: datetime) -> bool:
         if self._is_night(minute) and not self.config["night"]["full_refresh"]:

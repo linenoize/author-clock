@@ -10,13 +10,13 @@ import sys
 from datetime import datetime
 
 from . import __version__
-from .clock import Clock
+from .clock import Clock, clock_text, footer_for
 from .config import load_config
 from .covers import download_all, load_cover
 from .history import History
 from .quotes import QuoteBook
 from .render import render_quote
-from .weather import Weather
+from .weather import Reading, Weather
 
 
 def _hhmm(value: str) -> str:
@@ -24,6 +24,13 @@ def _hhmm(value: str) -> str:
         return datetime.strptime(value, "%H:%M").strftime("%H:%M")
     except ValueError:
         raise argparse.ArgumentTypeError("time must be HH:MM (24-hour)") from None
+
+
+def _mmdd(value: str) -> str:
+    try:
+        return datetime.strptime(f"2000-{value}", "%Y-%m-%d").strftime("%m-%d")
+    except ValueError:
+        raise argparse.ArgumentTypeError("date must be MM-DD") from None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -48,7 +55,11 @@ def main(argv: list[str] | None = None) -> int:
     preview.add_argument("--seed", type=int, help="make the quote choice repeatable")
     preview.add_argument("--size", default="800x480", help="WIDTHxHEIGHT")
     preview.add_argument("--weather", metavar="TEXT",
-                         help="footer text to draw instead of fetching the configured weather")
+                         help='weather text to draw instead of fetching it, e.g. "34° · H 38° L 27°"')
+    preview.add_argument("--icon", help="weather icon for --weather: clear-day, clear-night, "
+                         "partly-day, partly-night, cloud, fog, drizzle, rain, sleet, snow, storm")
+    preview.add_argument("--date", type=_mmdd,
+                         help="MM-DD: draw that day's literary date (calendar) instead of the weather")
 
     covers = commands.add_parser(
         "covers", help="download book covers from Open Library (run on a PC, not the Pi)")
@@ -73,7 +84,7 @@ def main(argv: list[str] | None = None) -> int:
     now = datetime.now().strftime("%H:%M")
     weather = Weather(config["weather"])
 
-    def footer_now() -> str | None:
+    def reading_now() -> Reading | None:
         """Fetch the weather once, for the one-shot commands."""
         return weather.summary() if weather.enabled and weather.refresh() else None
 
@@ -100,9 +111,19 @@ def main(argv: list[str] | None = None) -> int:
         size = tuple(int(part) for part in args.size.lower().split("x"))
         rng = random.Random(args.seed) if args.seed is not None else None
         quote = quotes.pick(args.time or now, rng)
-        footer = args.weather or footer_now()
-        render_quote(quote, size, config["layout"], footer, cover_for(quote)).save(args.out)
-        print(f"{quote.time}  {quote.title} — {quote.author}  [{footer or 'no weather'}]  ->  {args.out}")
+        moment = datetime.strptime(quote.time, "%H:%M").replace(year=datetime.now().year)
+        if args.date:
+            day = datetime.strptime(f"2000-{args.date}", "%Y-%m-%d")
+            moment = moment.replace(year=2000, month=day.month, day=day.day, minute=moment.minute | 1)
+            footer = footer_for(moment, None, True)
+        else:
+            moment = datetime.now().replace(hour=moment.hour, minute=moment.minute)
+            reading = Reading(args.icon, args.weather) if args.weather else reading_now()
+            footer = footer_for(moment.replace(minute=moment.minute & ~1), reading, False)
+        render_quote(quote, size, config["layout"], footer, cover_for(quote),
+                     clock_text(moment, config["layout"])).save(args.out)
+        label = f"{footer.caption} {footer.text}".strip() if footer else "no weather"
+        print(f"{quote.time}  {quote.title} — {quote.author}  [{label}]  ->  {args.out}")
         return 0
 
     from .display import EpaperDisplay, FileDisplay, FramebufferDisplay
@@ -120,8 +141,12 @@ def main(argv: list[str] | None = None) -> int:
     if command == "show":
         display.refresh = args.refresh
         quote = quotes.pick(args.time or now)
-        display.show(render_quote(quote, display.size, config["layout"], footer_now(),
-                                  cover_for(quote)))
+        moment = datetime.now()
+        if args.time:
+            moment = moment.replace(hour=int(args.time[:2]), minute=int(args.time[3:]))
+        footer = footer_for(moment, reading_now(), config["quotes"]["literary_dates"])
+        display.show(render_quote(quote, display.size, config["layout"], footer,
+                                  cover_for(quote), clock_text(moment, config["layout"])))
         return 0
 
     history = History("history.json") if config["quotes"]["no_repeats"] else None

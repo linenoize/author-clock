@@ -75,9 +75,13 @@ Edit `/opt/author-clock/config.toml` on the Pi, then
 - `refresh`: `fast` (default, ~1.5 s with one flash), `full` (~4 s, several
   flashes, cleanest) or `partial` (no flash, but ghosting; experimental).
 - `rotate = 180` if the picture is upside down in your frame.
-- `[weather] location`: e.g. `"Portland, Maine"`. Adds a line such as
-  `34° Light snow · H 38° L 27°` at the bottom left, from Open-Meteo (free, no
-  account). Empty means no weather. `units` is `fahrenheit` or `celsius`.
+- `[weather] location`: e.g. `"Portland, Maine"`. Adds a small icon (sun,
+  moon, cloud, fog, drizzle, rain, sleet, snow or storm) and `34° · H 38° L 27°`
+  at the bottom left, from Open-Meteo (free, no account). Empty means no
+  weather. `units` is `fahrenheit` or `celsius`.
+- `show_time` (on by default): the time in figures, small, in the top-right
+  corner, for a quick glance. `clock_24h = true` gives `21:41` rather than `9:41`.
+  At night it shows the minute the quote is for, so it moves in the same steps.
 - `allow_nsfw`: the collection flags some quotes as not safe for work; set to
   `false` to skip them.
 - `typeface`: `baskerville` (default), `garamond` or `caslon`.
@@ -94,8 +98,11 @@ Edit `/opt/author-clock/config.toml` on the Pi, then
 ## Literary dates
 
 On an author's birthday, or a bookish day such as Bloomsday, the bottom-left
-line takes turns each minute between the weather and a line like
-`Virginia Woolf, born 1882`. The list is `authorclock/data/literary_dates.csv`
+corner takes turns each minute between the weather and a small calendar page
+showing the date (DEC over 9), with "Born on this day in 1882" above
+"Virginia Woolf". Other days read "On this day" above the line. The calendar and
+caption are there so the name is not taken for the author of the quote. Try it with
+`python -m authorclock preview --date 12-09`. The list is `authorclock/data/literary_dates.csv`
 (`MM-DD|text`). Add your own lines above the marker line in that file. The
 birthdays below it come from Wikidata and are rebuilt with:
 

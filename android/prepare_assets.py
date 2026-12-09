@@ -83,6 +83,8 @@ def main() -> None:
         "hanging_quotes": yes(layout["hanging_quotes"]),
         "ornament": yes(layout["ornament"]),
         "drop_cap": yes(layout["drop_cap"]),
+        "show_time": yes(layout["show_time"]),
+        "clock_24h": yes(layout["clock_24h"]),  # else the Nook's own 12/24-hour setting
         "no_repeats": yes(config["quotes"]["no_repeats"]),
         "literary_dates": yes(config["quotes"]["literary_dates"]),
         # Quiet hours as minutes of the day. With night mode off in config.toml the
